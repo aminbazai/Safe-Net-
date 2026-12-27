@@ -55,6 +55,17 @@ jobs:
           unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
           echo "/tmp/gradle-dist/gradle-9.3.1/bin" >> "$GITHUB_PATH"
 
+      - name: Restore google-services.json (if set in GitHub Secrets)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Restored app/google-services.json from GitHub Secret."
+          else
+            echo "WARNING: GOOGLE_SERVICES_JSON secret not set; APK builds cleanly, but add it to enable Google Sign-In & Firestore."
+          fi
+
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
