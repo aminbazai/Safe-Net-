@@ -213,7 +213,10 @@ service cloud.firestore {
 
       // 3. Supervised child devices
       match /children/{childId} {
-        allow get: if isSignedIn() && isValidId(familyId) && isValidId(childId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(childId) && (
+          (resource == null && request.auth.uid == childId) ||
+          (resource != null && request.auth.uid in existing().memberUids)
+        );
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
         allow create: if isSignedIn() &&

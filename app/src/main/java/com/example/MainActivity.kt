@@ -168,7 +168,12 @@ private fun AuthenticatedHost(
                         isSavingRole = true
                         roleError = null
                         prefs.saveRole(role)
-                        val res = repository.saveUserRole(role, displayName, familyId = profile?.familyId)
+                        val roleFamilyId = if (role == UserRole.CHILD) {
+                            localSession?.familyId
+                        } else {
+                            profile?.familyId
+                        }
+                        val res = repository.saveUserRole(role, displayName, familyId = roleFamilyId)
                         isSavingRole = false
                         if (res.isSuccess) {
                             forceRolePicker = false

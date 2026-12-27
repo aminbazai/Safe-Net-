@@ -570,3 +570,36 @@ test("App rules and Device Owner password reset actions enforce role isolation",
     })
   );
 });
+
+test("Child can check missing own child doc while strangers are denied", async () => {
+  const childDb = testEnv.authenticatedContext(CHILD_UID).firestore();
+  const strangerDb = testEnv.authenticatedContext(STRANGER_UID).firestore();
+
+  // Child checking own missing doc succeeds and reports exists === false
+  const missingSnap = await assertSucceeds(
+    childDb
+      .collection("families").doc(FAMILY_ID)
+      .collection("children").doc(CHILD_UID)
+      .get()
+  );
+  if (missingSnap.exists) {
+    throw new Error("Expected missing child doc snapshot to have exists === false");
+  }
+
+  // Stranger cannot check child's missing doc
+  await assertFails(
+    strangerDb
+      .collection("families").doc(FAMILY_ID)
+      .collection("children").doc(CHILD_UID)
+      .get()
+  );
+
+  // Child cannot check someone else's missing doc
+  await assertFails(
+    childDb
+      .collection("families").doc(FAMILY_ID)
+      .collection("children").doc(STRANGER_UID)
+      .get()
+  );
+});
+

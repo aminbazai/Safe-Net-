@@ -36,6 +36,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.security.SecureRandom
 
+data class PairingResult(
+    val familyId: String,
+    val device: ChildDevice,
+)
+
 class SafeNestRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
@@ -253,7 +258,7 @@ class SafeNestRepository(
         displayName: String,
         batteryPercent: Int,
         deviceAdminActive: Boolean,
-    ): Result<ChildDevice> {
+    ): Result<PairingResult> {
         val normalized = rawCode
             .removePrefix("SAFENEST:")
             .trim()
@@ -345,18 +350,21 @@ class SafeNestRepository(
             )
 
             Result.success(
-                ChildDevice(
-                    id = childUid,
-                    childUid = childUid,
-                    parentUid = parentUid,
-                    memberUids = memberUids,
-                    childName = childName,
-                    deviceName = deviceName,
-                    pairingCode = normalized,
-                    supervisionVisible = true,
-                    batteryPercent = batteryPercent.toLong(),
-                    deviceAdminActive = deviceAdminActive,
-                    onlineStatus = "ONLINE",
+                PairingResult(
+                    familyId = familyId,
+                    device = ChildDevice(
+                        id = childUid,
+                        childUid = childUid,
+                        parentUid = parentUid,
+                        memberUids = memberUids,
+                        childName = childName,
+                        deviceName = deviceName,
+                        pairingCode = normalized,
+                        supervisionVisible = true,
+                        batteryPercent = batteryPercent.toLong(),
+                        deviceAdminActive = deviceAdminActive,
+                        onlineStatus = "ONLINE",
+                    ),
                 )
             )
         } catch (e: CancellationException) {
@@ -395,6 +403,26 @@ class SafeNestRepository(
                 }
                 .logAndRethrow(childUid, OperationType.GET, path)
         )
+    }
+
+    suspend fun fetchChildDeviceOnce(familyId: String, childUid: String): Result<ChildDevice?> {
+        val path = "families/$familyId/children/$childUid"
+        return try {
+            requireUserId()
+            val snap = db.collection("families").document(familyId)
+                .collection("children").document(childUid)
+                .get()
+                .await()
+            val device = if (snap.exists()) {
+                snap.toObject(ChildDevice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else null
+            Result.success(device)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
     }
 
     // --- Parent Controls ---

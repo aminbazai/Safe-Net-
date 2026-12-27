@@ -107,6 +107,7 @@ class ChildViewModel(
 
     private var syncJob: Job? = null
     private var lastKnownLocked = false
+    private var hasConfirmedRemoteDevice = false
 
     init {
         observeNetworkAndPending()
@@ -136,8 +137,9 @@ class ChildViewModel(
             dao.purgeExpiredPendingLocations(System.currentTimeMillis())
             val cached = dao.getPolicy(currentUserId)
             val saved = prefs.sessionFlow.first()
-            val familyId = saved.familyId ?: cached?.familyId ?: _uiState.value.familyId
-            val parentUid = saved.parentUid ?: cached?.parentUid ?: _uiState.value.parentUid
+            val localFamilyId = saved.familyId ?: cached?.familyId
+            val localParentUid = saved.parentUid ?: cached?.parentUid
+            val candidateFamilyId = _uiState.value.familyId
 
             if (cached != null) {
                 _uiState.update {
@@ -151,23 +153,65 @@ class ChildViewModel(
                     )
                 }
             }
-            if (!familyId.isNullOrBlank()) {
-                _uiState.update {
-                    it.copy(
-                        isPaired = true,
-                        isInitializing = false,
-                        familyId = familyId,
-                        parentUid = parentUid ?: cached?.parentUid,
-                        childName = saved.childName ?: cached?.childName.orEmpty(),
-                    )
+            when {
+                !localFamilyId.isNullOrBlank() -> {
+                    _uiState.update {
+                        it.copy(
+                            isPaired = true,
+                            isInitializing = false,
+                            familyId = localFamilyId,
+                            parentUid = localParentUid ?: cached?.parentUid,
+                            childName = saved.childName ?: cached?.childName.orEmpty(),
+                        )
+                    }
+                    startObservingPolicy(localFamilyId)
+                    updatePermanentNotification()
                 }
-                startObservingPolicy(familyId)
-                updatePermanentNotification()
-                if (networkMonitor.isCurrentlyOnline()) {
-                    flushPendingLocationsAndSync()
+
+                !candidateFamilyId.isNullOrBlank() && networkMonitor.isCurrentlyOnline() -> {
+                    // Candidate familyId came from user profile (may be a Parent familyId when
+                    // switching roles on the same account). Verify the child doc actually exists
+                    // before marking paired or issuing telemetry updates.
+                    val existing = repository.fetchChildDeviceOnce(candidateFamilyId, currentUserId).getOrNull()
+                    if (existing != null) {
+                        hasConfirmedRemoteDevice = true
+                        prefs.savePairing(candidateFamilyId, existing.parentUid, existing.childName)
+                        saveOfflinePolicy(candidateFamilyId, existing)
+                        _uiState.update {
+                            it.copy(
+                                isPaired = true,
+                                isInitializing = false,
+                                familyId = candidateFamilyId,
+                                parentUid = existing.parentUid,
+                                childName = existing.childName,
+                                device = existing,
+                            )
+                        }
+                        startObservingPolicy(candidateFamilyId)
+                        updatePermanentNotification()
+                        flushPendingLocationsAndSync()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isInitializing = false,
+                                isPaired = false,
+                                familyId = null,
+                                parentUid = null,
+                            )
+                        }
+                    }
                 }
-            } else {
-                _uiState.update { it.copy(isInitializing = false, isPaired = false) }
+
+                else -> {
+                    _uiState.update {
+                        it.copy(
+                            isInitializing = false,
+                            isPaired = false,
+                            familyId = null,
+                            parentUid = null,
+                        )
+                    }
+                }
             }
         }
     }
@@ -182,11 +226,11 @@ class ChildViewModel(
                 displayName = displayName,
                 batteryPercent = battery,
                 deviceAdminActive = adminActive,
-            ).onSuccess { device ->
-                val familyId = resolveFamilyIdFromDevice(code) ?: _uiState.value.familyId
-                val resolvedFamilyId = prefs.sessionFlow.first().familyId ?: familyId
-                val finalFamily = resolvedFamilyId ?: ""
+            ).onSuccess { pairing ->
+                val finalFamily = pairing.familyId
+                val device = pairing.device
                 if (finalFamily.isNotBlank()) {
+                    hasConfirmedRemoteDevice = true
                     prefs.savePairing(finalFamily, device.parentUid, device.childName)
                     saveOfflinePolicy(finalFamily, device)
                     _uiState.update {
@@ -221,10 +265,6 @@ class ChildViewModel(
         }
     }
 
-    private suspend fun resolveFamilyIdFromDevice(rawCode: String): String? {
-        return repository.observeUserProfile(currentUserId).first()?.familyId
-    }
-
     private fun startObservingPolicy(familyId: String) {
         syncJob?.cancel()
         syncJob = viewModelScope.launch {
@@ -239,7 +279,8 @@ class ChildViewModel(
                     }
                     .collect { device ->
                         if (device == null) {
-                            // Parent unpaired this child device
+                            // Parent unpaired this child device (or doc no longer exists)
+                            hasConfirmedRemoteDevice = false
                             dao.clearPolicy(currentUserId)
                             prefs.clearPairing()
                             SupervisionService.stop(appContext)
@@ -250,10 +291,13 @@ class ChildViewModel(
                                     parentUid = null,
                                     device = null,
                                     offlinePolicy = null,
-                                    message = "This device was unpaired by the parent.",
+                                    message = "This device is not currently paired with a parent.",
                                 )
                             }
+                            syncJob?.cancel()
                         } else {
+                            val wasConfirmed = hasConfirmedRemoteDevice
+                            hasConfirmedRemoteDevice = true
                             saveOfflinePolicy(familyId, device)
                             prefs.savePairing(familyId, device.parentUid, device.childName)
                             val wasLocked = lastKnownLocked
@@ -272,6 +316,9 @@ class ChildViewModel(
                                 DevicePolicyHelper.lockDeviceIfAllowed(appContext)
                             }
                             updatePermanentNotification()
+                            if (!wasConfirmed && networkMonitor.isCurrentlyOnline()) {
+                                flushPendingLocationsAndSync()
+                            }
                         }
                     }
             }
@@ -357,7 +404,7 @@ class ChildViewModel(
                 hasUsageAccess = usagePerm,
             )
         }
-        if (_uiState.value.isPaired && networkMonitor.isCurrentlyOnline()) {
+        if (hasConfirmedRemoteDevice && _uiState.value.isPaired && networkMonitor.isCurrentlyOnline()) {
             syncTelemetryOnly()
         }
     }
@@ -488,6 +535,7 @@ class ChildViewModel(
 
     fun flushPendingLocationsAndSync() {
         val familyId = _uiState.value.familyId ?: return
+        if (!hasConfirmedRemoteDevice) return
         viewModelScope.launch {
             syncTelemetryOnly()
             val pending = dao.getPendingLocations(currentUserId)
@@ -517,6 +565,7 @@ class ChildViewModel(
 
     private fun syncTelemetryOnly() {
         val familyId = _uiState.value.familyId ?: return
+        if (!hasConfirmedRemoteDevice) return
         viewModelScope.launch {
             val battery = DevicePolicyHelper.readBatteryPercent(appContext)
             val adminActive = DevicePolicyHelper.isAdminActive(appContext)
@@ -556,6 +605,8 @@ class ChildViewModel(
         val familyId = _uiState.value.familyId ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true) }
+            hasConfirmedRemoteDevice = false
+            syncJob?.cancel()
             repository.unpairChild(familyId, currentUserId)
             dao.clearPolicy(currentUserId)
             prefs.clearPairing()
