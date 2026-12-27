@@ -1,0 +1,506 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isTimestampLeNow(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    function isValidMemberPair(members) {
+      return members is list && members.size() == 2 && members[0] is string && members[1] is string;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.role is string && (data.role == 'PARENT' || data.role == 'CHILD') &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             (!('familyId' in data) || (data.familyId is string && data.familyId.size() >= 1 && data.familyId.size() <= 128)) &&
+             (!('childName' in data) || (data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 40)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidFamily(data) {
+      return data.parentUid is string && data.parentUid.size() >= 1 && data.parentUid.size() <= 128 &&
+             data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 60 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidPairingCode(data) {
+      return data.parentUid is string && data.parentUid.size() >= 1 && data.parentUid.size() <= 128 &&
+             data.familyId is string && data.familyId.size() >= 1 && data.familyId.size() <= 128 &&
+             data.code is string && data.code.size() >= 8 && data.code.size() <= 32 &&
+             data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 40 &&
+             data.status is string && (data.status == 'PENDING' || data.status == 'REDEEMED' || data.status == 'EXPIRED') &&
+             (!('redeemedByUid' in data) || (data.redeemedByUid is string && data.redeemedByUid.size() >= 1 && data.redeemedByUid.size() <= 128)) &&
+             data.expiresAtMillis is int && data.expiresAtMillis > 0 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidChildDevice(data) {
+      return data.childUid is string && data.childUid.size() >= 1 && data.childUid.size() <= 128 &&
+             data.parentUid is string && data.parentUid.size() >= 1 && data.parentUid.size() <= 128 &&
+             isValidMemberPair(data.memberUids) &&
+             data.childName is string && data.childName.size() >= 1 && data.childName.size() <= 40 &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 60 &&
+             (!('pairingCode' in data) || (data.pairingCode is string && data.pairingCode.size() >= 8 && data.pairingCode.size() <= 32)) &&
+             data.locked is bool &&
+             data.lockReason is string && data.lockReason.size() <= 120 &&
+             data.dailyLimitMinutes is int && data.dailyLimitMinutes >= 0 && data.dailyLimitMinutes <= 1440 &&
+             data.usedTodayMinutes is int && data.usedTodayMinutes >= 0 && data.usedTodayMinutes <= 1440 &&
+             data.bedtimeEnabled is bool &&
+             data.bedtimeStartHour is int && data.bedtimeStartHour >= 0 && data.bedtimeStartHour <= 23 &&
+             data.bedtimeStartMinute is int && data.bedtimeStartMinute >= 0 && data.bedtimeStartMinute <= 59 &&
+             data.bedtimeEndHour is int && data.bedtimeEndHour >= 0 && data.bedtimeEndHour <= 23 &&
+             data.bedtimeEndMinute is int && data.bedtimeEndMinute >= 0 && data.bedtimeEndMinute <= 59 &&
+             data.deviceAdminActive is bool &&
+             data.supervisionVisible is bool && data.supervisionVisible == true &&
+             data.locationSharingEnabled is bool &&
+             data.batteryPercent is int && data.batteryPercent >= 0 && data.batteryPercent <= 100 &&
+             data.onlineStatus is string && (data.onlineStatus == 'ONLINE' || data.onlineStatus == 'OFFLINE') &&
+             (!('lastLatitude' in data) || (data.lastLatitude is number && data.lastLatitude >= -90 && data.lastLatitude <= 90)) &&
+             (!('lastLongitude' in data) || (data.lastLongitude is number && data.lastLongitude >= -180 && data.lastLongitude <= 180)) &&
+             (!('lastAccuracyMeters' in data) || (data.lastAccuracyMeters is number && data.lastAccuracyMeters >= 0 && data.lastAccuracyMeters <= 50000)) &&
+             (!('lastLocationLabel' in data) || (data.lastLocationLabel is string && data.lastLocationLabel.size() <= 120)) &&
+             (!('lastSeenAt' in data) || data.lastSeenAt is timestamp) &&
+             (!('resetTokenReady' in data) || data.resetTokenReady is bool) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidAppRule(data) {
+      return data.parentUid is string && data.parentUid.size() >= 1 && data.parentUid.size() <= 128 &&
+             data.childUid is string && data.childUid.size() >= 1 && data.childUid.size() <= 128 &&
+             isValidMemberPair(data.memberUids) &&
+             data.packageName is string && data.packageName.size() >= 3 && data.packageName.size() <= 160 &&
+             data.appLabel is string && data.appLabel.size() >= 1 && data.appLabel.size() <= 80 &&
+             data.usageMinutesToday is int && data.usageMinutesToday >= 0 && data.usageMinutesToday <= 1440 &&
+             data.blocked is bool &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidSecurityAction(data) {
+      return data.parentUid is string && data.parentUid.size() >= 1 && data.parentUid.size() <= 128 &&
+             data.childUid is string && data.childUid.size() >= 1 && data.childUid.size() <= 128 &&
+             isValidMemberPair(data.memberUids) &&
+             data.actionType is string && data.actionType == 'RESET_PASSWORD' &&
+             data.status is string && (data.status == 'PENDING' || data.status == 'COMPLETED' || data.status == 'FAILED') &&
+             (!('tempPasscode' in data) || (data.tempPasscode is string && data.tempPasscode.size() <= 32)) &&
+             data.resultNote is string && data.resultNote.size() <= 160 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidLocationPoint(data) {
+      return data.parentUid is string && data.parentUid.size() >= 1 && data.parentUid.size() <= 128 &&
+             data.childUid is string && data.childUid.size() >= 1 && data.childUid.size() <= 128 &&
+             isValidMemberPair(data.memberUids) &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             data.accuracyMeters is number && data.accuracyMeters >= 0 && data.accuracyMeters <= 50000 &&
+             data.label is string && data.label.size() <= 120 &&
+             data.source is string && (data.source == 'GPS' || data.source == 'NETWORK' || data.source == 'MANUAL_CHECKIN') &&
+             data.recordedAt is timestamp &&
+             data.expiresAtMillis is int && data.expiresAtMillis > 0;
+    }
+
+    function isValidSafeZone(data) {
+      return data.parentUid is string && data.parentUid.size() >= 1 && data.parentUid.size() <= 128 &&
+             data.childUid is string && data.childUid.size() >= 1 && data.childUid.size() <= 128 &&
+             isValidMemberPair(data.memberUids) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 50 &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             data.radiusMeters is number && data.radiusMeters >= 50 && data.radiusMeters <= 5000 &&
+             data.notifyOnEnter is bool &&
+             data.notifyOnExit is bool &&
+             data.active is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidAlert(data) {
+      return data.parentUid is string && data.parentUid.size() >= 1 && data.parentUid.size() <= 128 &&
+             data.childUid is string && data.childUid.size() >= 1 && data.childUid.size() <= 128 &&
+             isValidMemberPair(data.memberUids) &&
+             data.type is string && (
+               data.type == 'ZONE_ENTER' || data.type == 'ZONE_EXIT' ||
+               data.type == 'LOCKED' || data.type == 'UNLOCKED' ||
+               data.type == 'BEDTIME' || data.type == 'PAIRED' ||
+               data.type == 'UNPAIRED' || data.type == 'LIMIT_REACHED' ||
+               data.type == 'APP_BLOCKED' || data.type == 'PASSWORD_RESET'
+             ) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 240 &&
+             (!('zoneName' in data) || (data.zoneName is string && data.zoneName.size() <= 60)) &&
+             data.acknowledged is bool &&
+             data.createdAt is timestamp &&
+             data.expiresAtMillis is int && data.expiresAtMillis > 0;
+    }
+
+    // 1. User profiles — strictly private per user
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll(['userId', 'role', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'role', 'displayName', 'familyId', 'childName', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       isTimestampLeNow(incoming().createdAt) &&
+                       isTimestampLeNow(incoming().updatedAt);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isTimestampLeNow(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'familyId', 'childName', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. Family group — strictly owned by parent
+    match /families/{familyId} {
+      allow get: if isSignedIn() && isValidId(familyId) && request.auth.uid == existing().parentUid;
+      allow list: if isSignedIn() && resource.data.parentUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(familyId) &&
+                       incoming().keys().hasAll(['parentUid', 'familyName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['parentUid', 'familyName', 'createdAt', 'updatedAt']) &&
+                       isValidFamily(incoming()) &&
+                       incoming().parentUid == request.auth.uid &&
+                       isTimestampLeNow(incoming().createdAt) &&
+                       isTimestampLeNow(incoming().updatedAt);
+
+      allow update: if isSignedIn() &&
+                       isValidId(familyId) &&
+                       isValidFamily(incoming()) &&
+                       request.auth.uid == existing().parentUid &&
+                       incoming().parentUid == existing().parentUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       isTimestampLeNow(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['familyName', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(familyId) && request.auth.uid == existing().parentUid;
+
+      // 3. Supervised child devices
+      match /children/{childId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(childId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(childId) &&
+                         incoming().keys().hasAll([
+                           'childUid', 'parentUid', 'memberUids', 'childName', 'deviceName',
+                           'locked', 'lockReason', 'dailyLimitMinutes', 'usedTodayMinutes',
+                           'bedtimeEnabled', 'bedtimeStartHour', 'bedtimeStartMinute',
+                           'bedtimeEndHour', 'bedtimeEndMinute', 'deviceAdminActive',
+                           'supervisionVisible', 'locationSharingEnabled', 'batteryPercent',
+                           'onlineStatus', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'childUid', 'parentUid', 'memberUids', 'childName', 'deviceName', 'pairingCode',
+                           'locked', 'lockReason', 'dailyLimitMinutes', 'usedTodayMinutes',
+                           'bedtimeEnabled', 'bedtimeStartHour', 'bedtimeStartMinute',
+                           'bedtimeEndHour', 'bedtimeEndMinute', 'deviceAdminActive',
+                           'supervisionVisible', 'locationSharingEnabled', 'batteryPercent',
+                           'onlineStatus', 'lastLatitude', 'lastLongitude', 'lastAccuracyMeters',
+                           'lastLocationLabel', 'lastSeenAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidChildDevice(incoming()) &&
+                         incoming().childUid == childId &&
+                         incoming().parentUid in incoming().memberUids &&
+                         incoming().childUid in incoming().memberUids &&
+                         isTimestampLeNow(incoming().createdAt) &&
+                         isTimestampLeNow(incoming().updatedAt) &&
+                         (!('lastSeenAt' in incoming()) || isTimestampLeNow(incoming().lastSeenAt)) &&
+                         (
+                           (incoming().parentUid == request.auth.uid &&
+                             exists(/databases/$(database)/documents/families/$(familyId)) &&
+                             get(/databases/$(database)/documents/families/$(familyId)).data.parentUid == request.auth.uid) ||
+                           (request.auth.uid == childId &&
+                             'pairingCode' in incoming() &&
+                             isValidId(incoming().pairingCode) &&
+                             exists(/databases/$(database)/documents/pairingCodes/$(incoming().pairingCode)) &&
+                             get(/databases/$(database)/documents/pairingCodes/$(incoming().pairingCode)).data.status == 'PENDING' &&
+                             get(/databases/$(database)/documents/pairingCodes/$(incoming().pairingCode)).data.familyId == familyId &&
+                             get(/databases/$(database)/documents/pairingCodes/$(incoming().pairingCode)).data.parentUid == incoming().parentUid &&
+                             get(/databases/$(database)/documents/pairingCodes/$(incoming().pairingCode)).data.expiresAtMillis > request.time.toMillis() &&
+                             getAfter(/databases/$(database)/documents/pairingCodes/$(incoming().pairingCode)).data.status == 'REDEEMED' &&
+                             getAfter(/databases/$(database)/documents/pairingCodes/$(incoming().pairingCode)).data.redeemedByUid == request.auth.uid)
+                         );
+
+        allow update: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(childId) &&
+                         isValidChildDevice(incoming()) &&
+                         incoming().parentUid == existing().parentUid &&
+                         incoming().childUid == existing().childUid &&
+                         incoming().memberUids == existing().memberUids &&
+                         incoming().createdAt == existing().createdAt &&
+                         isTimestampLeNow(incoming().updatedAt) &&
+                         (!('lastSeenAt' in incoming()) || isTimestampLeNow(incoming().lastSeenAt)) &&
+                         (
+                           (request.auth.uid == existing().parentUid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'childName', 'locked', 'lockReason', 'dailyLimitMinutes',
+                               'bedtimeEnabled', 'bedtimeStartHour', 'bedtimeStartMinute',
+                               'bedtimeEndHour', 'bedtimeEndMinute', 'locationSharingEnabled', 'updatedAt'
+                             ])) ||
+                           (request.auth.uid == existing().childUid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'deviceName', 'usedTodayMinutes', 'deviceAdminActive',
+                               'batteryPercent', 'onlineStatus', 'lastLatitude', 'lastLongitude',
+                               'lastAccuracyMeters', 'lastLocationLabel', 'lastSeenAt',
+                               'resetTokenReady', 'updatedAt'
+                             ]))
+                         );
+
+        allow delete: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(childId) &&
+                         (request.auth.uid == existing().parentUid || request.auth.uid == existing().childUid);
+
+        // 4. Location history (append-only, 30-day retention)
+        match /locationHistory/{pointId} {
+          allow get: if isSignedIn() && isValidId(pointId) && request.auth.uid in existing().memberUids;
+          allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+          allow create: if isSignedIn() &&
+                           isValidId(familyId) &&
+                           isValidId(childId) &&
+                           isValidId(pointId) &&
+                           incoming().keys().hasAll(['parentUid', 'childUid', 'memberUids', 'latitude', 'longitude', 'accuracyMeters', 'label', 'source', 'recordedAt', 'expiresAtMillis']) &&
+                           incoming().keys().hasOnly(['parentUid', 'childUid', 'memberUids', 'latitude', 'longitude', 'accuracyMeters', 'label', 'source', 'recordedAt', 'expiresAtMillis']) &&
+                           isValidLocationPoint(incoming()) &&
+                           incoming().childUid == childId &&
+                           request.auth.uid == childId &&
+                           isTimestampLeNow(incoming().recordedAt) &&
+                           exists(/databases/$(database)/documents/families/$(familyId)/children/$(childId)) &&
+                           incoming().parentUid == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.parentUid &&
+                           incoming().memberUids == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.memberUids;
+
+          allow update: if false;
+
+          allow delete: if isSignedIn() && isValidId(pointId) && request.auth.uid in existing().memberUids;
+        }
+
+        // 5. Safe zones (parent-managed geofences)
+        match /safeZones/{zoneId} {
+          allow get: if isSignedIn() && isValidId(zoneId) && request.auth.uid in existing().memberUids;
+          allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+          allow create: if isSignedIn() &&
+                           isValidId(familyId) &&
+                           isValidId(childId) &&
+                           isValidId(zoneId) &&
+                           incoming().keys().hasAll(['parentUid', 'childUid', 'memberUids', 'name', 'latitude', 'longitude', 'radiusMeters', 'notifyOnEnter', 'notifyOnExit', 'active', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['parentUid', 'childUid', 'memberUids', 'name', 'latitude', 'longitude', 'radiusMeters', 'notifyOnEnter', 'notifyOnExit', 'active', 'createdAt', 'updatedAt']) &&
+                           isValidSafeZone(incoming()) &&
+                           incoming().parentUid == request.auth.uid &&
+                           incoming().childUid == childId &&
+                           isTimestampLeNow(incoming().createdAt) &&
+                           isTimestampLeNow(incoming().updatedAt) &&
+                           exists(/databases/$(database)/documents/families/$(familyId)/children/$(childId)) &&
+                           incoming().parentUid == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.parentUid &&
+                           incoming().memberUids == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.memberUids;
+
+          allow update: if isSignedIn() &&
+                           isValidId(familyId) &&
+                           isValidId(childId) &&
+                           isValidId(zoneId) &&
+                           isValidSafeZone(incoming()) &&
+                           request.auth.uid == existing().parentUid &&
+                           incoming().parentUid == existing().parentUid &&
+                           incoming().childUid == existing().childUid &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().createdAt == existing().createdAt &&
+                           isTimestampLeNow(incoming().updatedAt) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'latitude', 'longitude', 'radiusMeters', 'notifyOnEnter', 'notifyOnExit', 'active', 'updatedAt']);
+
+          allow delete: if isSignedIn() && isValidId(zoneId) && request.auth.uid == existing().parentUid;
+        }
+
+        // 6. Safety & supervision alerts (30-day retention)
+        match /alerts/{alertId} {
+          allow get: if isSignedIn() && isValidId(alertId) && request.auth.uid in existing().memberUids;
+          allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+          allow create: if isSignedIn() &&
+                           isValidId(familyId) &&
+                           isValidId(childId) &&
+                           isValidId(alertId) &&
+                           incoming().keys().hasAll(['parentUid', 'childUid', 'memberUids', 'type', 'title', 'message', 'acknowledged', 'createdAt', 'expiresAtMillis']) &&
+                           incoming().keys().hasOnly(['parentUid', 'childUid', 'memberUids', 'type', 'title', 'message', 'zoneName', 'acknowledged', 'createdAt', 'expiresAtMillis']) &&
+                           isValidAlert(incoming()) &&
+                           incoming().childUid == childId &&
+                           request.auth.uid in incoming().memberUids &&
+                           isTimestampLeNow(incoming().createdAt) &&
+                           exists(/databases/$(database)/documents/families/$(familyId)/children/$(childId)) &&
+                           incoming().parentUid == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.parentUid &&
+                           incoming().memberUids == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.memberUids;
+
+          allow update: if isSignedIn() &&
+                           isValidId(alertId) &&
+                           isValidAlert(incoming()) &&
+                           request.auth.uid == existing().parentUid &&
+                           incoming().parentUid == existing().parentUid &&
+                           incoming().childUid == existing().childUid &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['acknowledged']);
+
+          allow delete: if isSignedIn() && isValidId(alertId) && request.auth.uid in existing().memberUids;
+        }
+
+        // 7. Installed apps usage & block/allow rules
+        match /appRules/{ruleId} {
+          allow get: if isSignedIn() && isValidId(ruleId) && request.auth.uid in existing().memberUids;
+          allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+          allow create: if isSignedIn() &&
+                           isValidId(familyId) &&
+                           isValidId(childId) &&
+                           isValidId(ruleId) &&
+                           incoming().keys().hasAll(['parentUid', 'childUid', 'memberUids', 'packageName', 'appLabel', 'usageMinutesToday', 'blocked', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['parentUid', 'childUid', 'memberUids', 'packageName', 'appLabel', 'usageMinutesToday', 'blocked', 'updatedAt']) &&
+                           isValidAppRule(incoming()) &&
+                           incoming().childUid == childId &&
+                           request.auth.uid in incoming().memberUids &&
+                           isTimestampLeNow(incoming().updatedAt) &&
+                           exists(/databases/$(database)/documents/families/$(familyId)/children/$(childId)) &&
+                           incoming().parentUid == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.parentUid &&
+                           incoming().memberUids == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.memberUids;
+
+          allow update: if isSignedIn() &&
+                           isValidId(ruleId) &&
+                           isValidAppRule(incoming()) &&
+                           incoming().parentUid == existing().parentUid &&
+                           incoming().childUid == existing().childUid &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().packageName == existing().packageName &&
+                           isTimestampLeNow(incoming().updatedAt) &&
+                           (
+                             (request.auth.uid == existing().parentUid &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['blocked', 'updatedAt'])) ||
+                             (request.auth.uid == existing().childUid &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['appLabel', 'usageMinutesToday', 'updatedAt']))
+                           );
+
+          allow delete: if isSignedIn() && isValidId(ruleId) && request.auth.uid == existing().parentUid;
+        }
+
+        // 8. One-time Device Owner password reset actions
+        match /securityActions/{actionId} {
+          allow get: if isSignedIn() && isValidId(actionId) && request.auth.uid in existing().memberUids;
+          allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+          allow create: if isSignedIn() &&
+                           isValidId(familyId) &&
+                           isValidId(childId) &&
+                           isValidId(actionId) &&
+                           incoming().keys().hasAll(['parentUid', 'childUid', 'memberUids', 'actionType', 'status', 'resultNote', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['parentUid', 'childUid', 'memberUids', 'actionType', 'status', 'tempPasscode', 'resultNote', 'createdAt', 'updatedAt']) &&
+                           isValidSecurityAction(incoming()) &&
+                           incoming().parentUid == request.auth.uid &&
+                           incoming().childUid == childId &&
+                           incoming().status == 'PENDING' &&
+                           isTimestampLeNow(incoming().createdAt) &&
+                           isTimestampLeNow(incoming().updatedAt) &&
+                           exists(/databases/$(database)/documents/families/$(familyId)/children/$(childId)) &&
+                           incoming().parentUid == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.parentUid &&
+                           incoming().memberUids == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.memberUids;
+
+          allow update: if isSignedIn() &&
+                           isValidId(actionId) &&
+                           isValidSecurityAction(incoming()) &&
+                           existing().status == 'PENDING' &&
+                           incoming().parentUid == existing().parentUid &&
+                           incoming().childUid == existing().childUid &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().actionType == existing().actionType &&
+                           incoming().createdAt == existing().createdAt &&
+                           isTimestampLeNow(incoming().updatedAt) &&
+                           request.auth.uid == existing().childUid &&
+                           (incoming().status == 'COMPLETED' || incoming().status == 'FAILED') &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tempPasscode', 'resultNote', 'updatedAt']);
+
+          allow delete: if isSignedIn() && isValidId(actionId) && request.auth.uid == existing().parentUid;
+        }
+      }
+    }
+
+    // 7. One-time expiring QR pairing codes (no broad list allowed!)
+    match /pairingCodes/{code} {
+      allow get: if isSignedIn() &&
+                    isValidId(code) &&
+                    (existing().parentUid == request.auth.uid ||
+                     (existing().status == 'PENDING' && existing().expiresAtMillis > request.time.toMillis()));
+      allow list: if isSignedIn() && resource.data.parentUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(code) &&
+                       incoming().keys().hasAll(['parentUid', 'familyId', 'code', 'childName', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['parentUid', 'familyId', 'code', 'childName', 'status', 'expiresAtMillis', 'createdAt', 'updatedAt']) &&
+                       isValidPairingCode(incoming()) &&
+                       incoming().parentUid == request.auth.uid &&
+                       incoming().code == code &&
+                       incoming().status == 'PENDING' &&
+                       isTimestampLeNow(incoming().createdAt) &&
+                       isTimestampLeNow(incoming().updatedAt) &&
+                       exists(/databases/$(database)/documents/families/$(incoming().familyId)) &&
+                       get(/databases/$(database)/documents/families/$(incoming().familyId)).data.parentUid == request.auth.uid;
+
+      allow update: if isSignedIn() &&
+                       isValidId(code) &&
+                       isValidPairingCode(incoming()) &&
+                       existing().status == 'PENDING' &&
+                       incoming().parentUid == existing().parentUid &&
+                       incoming().familyId == existing().familyId &&
+                       incoming().code == existing().code &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().expiresAtMillis == existing().expiresAtMillis &&
+                       isTimestampLeNow(incoming().updatedAt) &&
+                       (
+                         (request.auth.uid == existing().parentUid &&
+                           incoming().status == 'EXPIRED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         (existing().expiresAtMillis > request.time.toMillis() &&
+                           incoming().status == 'REDEEMED' &&
+                           incoming().redeemedByUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedByUid', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(code) && request.auth.uid == existing().parentUid;
+    }
+  }
+}

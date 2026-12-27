@@ -1,0 +1,593 @@
+package com.example.ui.child
+
+import android.content.Context
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.R
+import com.example.data.local.DevicePrefs
+import com.example.data.local.OfflinePolicyEntity
+import com.example.data.local.PendingLocationEntity
+import com.example.data.local.SupervisionDao
+import com.example.data.model.AppRule
+import com.example.data.model.BedtimeHelper
+import com.example.data.model.ChildDevice
+import com.example.data.model.SafeZone
+import com.example.data.model.THIRTY_DAYS_MILLIS
+import com.example.data.remote.SafeNestRepository
+import com.example.device.AppUsageHelper
+import com.example.device.DevicePolicyHelper
+import com.example.device.LocationTracker
+import com.example.device.NetworkMonitor
+import com.example.security.CryptoHelper
+import com.example.service.SupervisionService
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class ChildUiState(
+    val isPaired: Boolean = false,
+    val isInitializing: Boolean = true,
+    val familyId: String? = null,
+    val parentUid: String? = null,
+    val childName: String = "",
+    val device: ChildDevice? = null,
+    val offlinePolicy: OfflinePolicyEntity? = null,
+    val safeZones: List<SafeZone> = emptyList(),
+    val isOnline: Boolean = true,
+    val pendingSyncCount: Int = 0,
+    val deviceAdminActive: Boolean = false,
+    val isDeviceOwner: Boolean = false,
+    val resetTokenReady: Boolean = false,
+    val hasLocationPermission: Boolean = false,
+    val hasUsageAccess: Boolean = false,
+    val blockedAppsCount: Int = 0,
+    val syncedAppsCount: Int = 0,
+    val isBusy: Boolean = false,
+    val message: String? = null,
+    val error: String? = null,
+) {
+    /**
+     * Evaluates active lock/bedtime/limit rules using live Firestore policy when online
+     * or encrypted Room cached policy when offline.
+     */
+    val effectiveLockReason: String?
+        get() {
+            val live = device
+            if (live != null) return live.effectiveLockReason
+            val cached = offlinePolicy ?: return null
+            val decryptedReason = CryptoHelper.decrypt(cached.encryptedLockReason)
+            return when {
+                cached.locked -> decryptedReason.ifBlank { "Paused by parent" }
+                BedtimeHelper.isNowInBedtime(
+                    cached.bedtimeEnabled,
+                    cached.bedtimeStartHour,
+                    cached.bedtimeStartMinute,
+                    cached.bedtimeEndHour,
+                    cached.bedtimeEndMinute,
+                ) -> "Bedtime schedule (${BedtimeHelper.formatWindow(cached.bedtimeStartHour, cached.bedtimeStartMinute, cached.bedtimeEndHour, cached.bedtimeEndMinute)})"
+                cached.dailyLimitMinutes > 0L && cached.usedTodayMinutes >= cached.dailyLimitMinutes ->
+                    "Daily screen-time limit reached (${cached.dailyLimitMinutes} min)"
+                else -> null
+            }
+        }
+}
+
+class ChildViewModel(
+    private val appContext: Context,
+    private val repository: SafeNestRepository,
+    private val dao: SupervisionDao,
+    private val prefs: DevicePrefs,
+    private val networkMonitor: NetworkMonitor,
+    private val currentUserId: String,
+    private val displayName: String,
+    initialFamilyId: String?,
+    initialParentUid: String?,
+) : ViewModel() {
+    private val _uiState = MutableStateFlow(
+        ChildUiState(
+            familyId = initialFamilyId,
+            parentUid = initialParentUid,
+            hasLocationPermission = LocationTracker.hasLocationPermission(appContext),
+            hasUsageAccess = AppUsageHelper.hasUsageStatsPermission(appContext),
+            deviceAdminActive = DevicePolicyHelper.isAdminActive(appContext),
+            isDeviceOwner = DevicePolicyHelper.isDeviceOwner(appContext),
+            resetTokenReady = DevicePolicyHelper.isResetPasswordTokenReady(appContext),
+            isOnline = networkMonitor.isCurrentlyOnline(),
+        )
+    )
+    val uiState: StateFlow<ChildUiState> = _uiState.asStateFlow()
+
+    private var syncJob: Job? = null
+    private var lastKnownLocked = false
+
+    init {
+        observeNetworkAndPending()
+        restoreSession()
+    }
+
+    private fun observeNetworkAndPending() {
+        viewModelScope.launch {
+            networkMonitor.onlineFlow.collect { online ->
+                val wasOffline = !_uiState.value.isOnline
+                _uiState.update { it.copy(isOnline = online) }
+                if (online && wasOffline && _uiState.value.isPaired) {
+                    flushPendingLocationsAndSync()
+                }
+                updatePermanentNotification()
+            }
+        }
+        viewModelScope.launch {
+            dao.observePendingLocations(currentUserId).collect { queue ->
+                _uiState.update { it.copy(pendingSyncCount = queue.size) }
+            }
+        }
+    }
+
+    private fun restoreSession() {
+        viewModelScope.launch {
+            dao.purgeExpiredPendingLocations(System.currentTimeMillis())
+            val cached = dao.getPolicy(currentUserId)
+            val saved = prefs.sessionFlow.first()
+            val familyId = saved.familyId ?: cached?.familyId ?: _uiState.value.familyId
+            val parentUid = saved.parentUid ?: cached?.parentUid ?: _uiState.value.parentUid
+
+            if (cached != null) {
+                _uiState.update {
+                    it.copy(
+                        isPaired = true,
+                        isInitializing = false,
+                        familyId = cached.familyId,
+                        parentUid = cached.parentUid,
+                        childName = cached.childName,
+                        offlinePolicy = cached,
+                    )
+                }
+            }
+            if (!familyId.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(
+                        isPaired = true,
+                        isInitializing = false,
+                        familyId = familyId,
+                        parentUid = parentUid ?: cached?.parentUid,
+                        childName = saved.childName ?: cached?.childName.orEmpty(),
+                    )
+                }
+                startObservingPolicy(familyId)
+                updatePermanentNotification()
+                if (networkMonitor.isCurrentlyOnline()) {
+                    flushPendingLocationsAndSync()
+                }
+            } else {
+                _uiState.update { it.copy(isInitializing = false, isPaired = false) }
+            }
+        }
+    }
+
+    fun redeemPairingCode(code: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, error = null, message = null) }
+            val battery = DevicePolicyHelper.readBatteryPercent(appContext)
+            val adminActive = DevicePolicyHelper.isAdminActive(appContext)
+            repository.redeemPairingCodeAtomic(
+                rawCode = code,
+                displayName = displayName,
+                batteryPercent = battery,
+                deviceAdminActive = adminActive,
+            ).onSuccess { device ->
+                val familyId = resolveFamilyIdFromDevice(code) ?: _uiState.value.familyId
+                val resolvedFamilyId = prefs.sessionFlow.first().familyId ?: familyId
+                val finalFamily = resolvedFamilyId ?: ""
+                if (finalFamily.isNotBlank()) {
+                    prefs.savePairing(finalFamily, device.parentUid, device.childName)
+                    saveOfflinePolicy(finalFamily, device)
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            isPaired = true,
+                            familyId = finalFamily,
+                            parentUid = device.parentUid,
+                            childName = device.childName,
+                            device = device,
+                            message = "Paired successfully with your parent's SafeNest.",
+                        )
+                    }
+                    startObservingPolicy(finalFamily)
+                    updatePermanentNotification()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            error = "Paired, but could not resolve family ID. Please reopen SafeNest.",
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        error = err.localizedMessage ?: "Pairing failed. Double-check the QR code or 12-character code.",
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveFamilyIdFromDevice(rawCode: String): String? {
+        return repository.observeUserProfile(currentUserId).first()?.familyId
+    }
+
+    private fun startObservingPolicy(familyId: String) {
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
+            launch {
+                repository.observeChildDevice(familyId, currentUserId)
+                    .catch { error ->
+                        val fs = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fs == null && error is CancellationException) throw error
+                        Log.w("ChildVM", "Policy observe warning (offline fallback active)", fs ?: error)
+                    }
+                    .collect { device ->
+                        if (device == null) {
+                            // Parent unpaired this child device
+                            dao.clearPolicy(currentUserId)
+                            prefs.clearPairing()
+                            SupervisionService.stop(appContext)
+                            _uiState.update {
+                                it.copy(
+                                    isPaired = false,
+                                    familyId = null,
+                                    parentUid = null,
+                                    device = null,
+                                    offlinePolicy = null,
+                                    message = "This device was unpaired by the parent.",
+                                )
+                            }
+                        } else {
+                            saveOfflinePolicy(familyId, device)
+                            prefs.savePairing(familyId, device.parentUid, device.childName)
+                            val wasLocked = lastKnownLocked
+                            val nowLocked = device.locked
+                            lastKnownLocked = nowLocked
+                            _uiState.update {
+                                it.copy(
+                                    isPaired = true,
+                                    device = device,
+                                    parentUid = device.parentUid,
+                                    childName = device.childName,
+                                )
+                            }
+                            if (nowLocked && !wasLocked) {
+                                // Enforce real OS screen lock when Device Admin is active
+                                DevicePolicyHelper.lockDeviceIfAllowed(appContext)
+                            }
+                            updatePermanentNotification()
+                        }
+                    }
+            }
+            launch {
+                repository.observeSafeZones(familyId, currentUserId, currentUserId)
+                    .catch { e ->
+                        if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
+                    }
+                    .collect { zones -> _uiState.update { it.copy(safeZones = zones) } }
+            }
+            launch {
+                repository.observeAppRules(familyId, currentUserId, currentUserId)
+                    .catch { e ->
+                        if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
+                    }
+                    .collect { rules ->
+                        val blocked = rules.filter { it.blocked }.map { it.packageName }
+                        val allowed = rules.filter { !it.blocked }.map { it.packageName }
+                        DevicePolicyHelper.applyBlockedPackages(appContext, blocked, allowed)
+                        _uiState.update {
+                            it.copy(
+                                blockedAppsCount = blocked.size,
+                                syncedAppsCount = rules.size,
+                            )
+                        }
+                    }
+            }
+            launch {
+                repository.observeSecurityActions(familyId, currentUserId, currentUserId)
+                    .catch { e ->
+                        if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
+                    }
+                    .collect { actions ->
+                        actions.firstOrNull {
+                            it.actionType == "RESET_PASSWORD" && it.status == "PENDING"
+                        }?.let { pending ->
+                            val newPass = pending.tempPasscode.orEmpty()
+                            if (newPass.length in 4..24) {
+                                val (ok, note) = DevicePolicyHelper.resetPasswordWithEscrowedToken(appContext, newPass)
+                                repository.completeSecurityAction(familyId, currentUserId, pending.id, ok, note)
+                                _uiState.update { it.copy(message = note) }
+                            }
+                        }
+                    }
+            }
+        }
+    }
+
+    private suspend fun saveOfflinePolicy(familyId: String, device: ChildDevice) {
+        val entity = OfflinePolicyEntity(
+            childUid = device.childUid.ifBlank { currentUserId },
+            familyId = familyId,
+            parentUid = device.parentUid,
+            childName = device.childName,
+            locked = device.locked,
+            encryptedLockReason = CryptoHelper.encrypt(device.lockReason),
+            dailyLimitMinutes = device.dailyLimitMinutes,
+            usedTodayMinutes = device.usedTodayMinutes,
+            bedtimeEnabled = device.bedtimeEnabled,
+            bedtimeStartHour = device.bedtimeStartHour.toInt(),
+            bedtimeStartMinute = device.bedtimeStartMinute.toInt(),
+            bedtimeEndHour = device.bedtimeEndHour.toInt(),
+            bedtimeEndMinute = device.bedtimeEndMinute.toInt(),
+            locationSharingEnabled = device.locationSharingEnabled,
+            lastSyncedAtMillis = System.currentTimeMillis(),
+        )
+        dao.upsertPolicy(entity)
+        _uiState.update { it.copy(offlinePolicy = entity) }
+    }
+
+    fun refreshDeviceState() {
+        val admin = DevicePolicyHelper.isAdminActive(appContext)
+        val owner = DevicePolicyHelper.isDeviceOwner(appContext)
+        val locPerm = LocationTracker.hasLocationPermission(appContext)
+        val usagePerm = AppUsageHelper.hasUsageStatsPermission(appContext)
+        val tokenReady = if (owner) DevicePolicyHelper.ensureResetPasswordToken(appContext) else false
+        _uiState.update {
+            it.copy(
+                deviceAdminActive = admin,
+                isDeviceOwner = owner,
+                resetTokenReady = tokenReady,
+                hasLocationPermission = locPerm,
+                hasUsageAccess = usagePerm,
+            )
+        }
+        if (_uiState.value.isPaired && networkMonitor.isCurrentlyOnline()) {
+            syncTelemetryOnly()
+        }
+    }
+
+    fun syncAppUsageNow() {
+        val familyId = _uiState.value.familyId ?: return
+        val parentUid = _uiState.value.parentUid ?: _uiState.value.device?.parentUid ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, error = null) }
+            val (totalMinutes, apps) = AppUsageHelper.collectTodayAppUsage(appContext)
+            if (totalMinutes > 0L) {
+                prefs.setUsedTodayMinutes(totalMinutes)
+            }
+            if (networkMonitor.isCurrentlyOnline()) {
+                repository.syncAppUsageStats(familyId, parentUid, apps)
+                    .onSuccess {
+                        syncTelemetryOnly()
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                syncedAppsCount = apps.size,
+                                message = "Synced ${apps.size} apps (${BedtimeHelper.formatDuration(totalMinutes)} today).",
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(isBusy = false, error = err.localizedMessage ?: "Failed to sync app usage.")
+                        }
+                    }
+            } else {
+                _uiState.update {
+                    it.copy(isBusy = false, message = "Offline: saved today's usage locally (${BedtimeHelper.formatDuration(totalMinutes)}).")
+                }
+            }
+        }
+    }
+
+    fun checkInLocationNow() {
+        val familyId = _uiState.value.familyId ?: return
+        val parentUid = _uiState.value.parentUid ?: _uiState.value.device?.parentUid ?: return
+        val childName = _uiState.value.childName.ifBlank { displayName.ifBlank { "Child" } }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, error = null) }
+            val fix = LocationTracker.fetchCurrentLocation(appContext)
+            if (fix == null) {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        error = "Location unavailable. Grant Location permission and turn on GPS to check in.",
+                    )
+                }
+                return@launch
+            }
+            val battery = DevicePolicyHelper.readBatteryPercent(appContext)
+            val adminActive = DevicePolicyHelper.isAdminActive(appContext)
+            val used = prefs.sessionFlow.first().usedTodayMinutes
+
+            if (networkMonitor.isCurrentlyOnline()) {
+                val prev = _uiState.value.device
+                repository.updateChildTelemetry(
+                    familyId = familyId,
+                    childUid = currentUserId,
+                    batteryPercent = battery,
+                    usedTodayMinutes = used,
+                    deviceAdminActive = adminActive,
+                    onlineStatus = "ONLINE",
+                    latitude = fix.latitude,
+                    longitude = fix.longitude,
+                    accuracyMeters = fix.accuracyMeters,
+                    locationLabel = fix.label,
+                )
+                repository.recordLocationAndCheckZones(
+                    familyId = familyId,
+                    parentUid = parentUid,
+                    childName = childName,
+                    latitude = fix.latitude,
+                    longitude = fix.longitude,
+                    accuracyMeters = fix.accuracyMeters,
+                    label = fix.label,
+                    source = "MANUAL_CHECKIN",
+                    previousLat = prev?.lastLatitude,
+                    previousLon = prev?.lastLongitude,
+                ).onSuccess {
+                    _uiState.update {
+                        it.copy(isBusy = false, message = "Shared live location (${fix.label}) with parent.")
+                    }
+                }.onFailure {
+                    queueOfflineLocation(familyId, parentUid, fix.latitude, fix.longitude, fix.accuracyMeters, fix.label, fix.source)
+                    _uiState.update {
+                        it.copy(isBusy = false, message = "Saved location offline — will sync when connected.")
+                    }
+                }
+            } else {
+                queueOfflineLocation(familyId, parentUid, fix.latitude, fix.longitude, fix.accuracyMeters, fix.label, fix.source)
+                _uiState.update {
+                    it.copy(isBusy = false, message = "Offline: saved location to queue. Will sync when back online.")
+                }
+            }
+        }
+    }
+
+    private suspend fun queueOfflineLocation(
+        familyId: String,
+        parentUid: String,
+        lat: Double,
+        lon: Double,
+        acc: Double,
+        label: String,
+        source: String,
+    ) {
+        val now = System.currentTimeMillis()
+        dao.insertPendingLocation(
+            PendingLocationEntity(
+                familyId = familyId,
+                childUid = currentUserId,
+                parentUid = parentUid,
+                latitude = lat,
+                longitude = lon,
+                accuracyMeters = acc,
+                label = label,
+                source = source,
+                recordedAtMillis = now,
+                expiresAtMillis = now + THIRTY_DAYS_MILLIS,
+            )
+        )
+    }
+
+    fun flushPendingLocationsAndSync() {
+        val familyId = _uiState.value.familyId ?: return
+        viewModelScope.launch {
+            syncTelemetryOnly()
+            val pending = dao.getPendingLocations(currentUserId)
+            val childName = _uiState.value.childName.ifBlank { "Child" }
+            for (item in pending) {
+                if (item.expiresAtMillis < System.currentTimeMillis()) {
+                    dao.deletePendingLocation(item.id)
+                    continue
+                }
+                val res = repository.recordLocationAndCheckZones(
+                    familyId = item.familyId,
+                    parentUid = item.parentUid,
+                    childName = childName,
+                    latitude = item.latitude,
+                    longitude = item.longitude,
+                    accuracyMeters = item.accuracyMeters,
+                    label = item.label,
+                    source = item.source,
+                )
+                if (res.isSuccess) {
+                    dao.deletePendingLocation(item.id)
+                }
+            }
+            repository.purgeExpiredHistory30Days(familyId, currentUserId)
+        }
+    }
+
+    private fun syncTelemetryOnly() {
+        val familyId = _uiState.value.familyId ?: return
+        viewModelScope.launch {
+            val battery = DevicePolicyHelper.readBatteryPercent(appContext)
+            val adminActive = DevicePolicyHelper.isAdminActive(appContext)
+            val tokenReady = DevicePolicyHelper.isResetPasswordTokenReady(appContext)
+            val used = prefs.sessionFlow.first().usedTodayMinutes
+            repository.updateChildTelemetry(
+                familyId = familyId,
+                childUid = currentUserId,
+                batteryPercent = battery,
+                usedTodayMinutes = used,
+                deviceAdminActive = adminActive,
+                onlineStatus = if (networkMonitor.isCurrentlyOnline()) "ONLINE" else "OFFLINE",
+                resetTokenReady = tokenReady,
+            )
+        }
+    }
+
+    fun logPracticeScreenTime(addMinutes: Long) {
+        viewModelScope.launch {
+            val current = prefs.sessionFlow.first().usedTodayMinutes
+            val next = (current + addMinutes).coerceIn(0L, 1440L)
+            prefs.setUsedTodayMinutes(next)
+            val cached = _uiState.value.offlinePolicy
+            if (cached != null) {
+                val updated = cached.copy(usedTodayMinutes = next)
+                dao.upsertPolicy(updated)
+                _uiState.update { it.copy(offlinePolicy = updated) }
+            }
+            if (networkMonitor.isCurrentlyOnline()) {
+                syncTelemetryOnly()
+            }
+            updatePermanentNotification()
+        }
+    }
+
+    fun unpairSelf() {
+        val familyId = _uiState.value.familyId ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            repository.unpairChild(familyId, currentUserId)
+            dao.clearPolicy(currentUserId)
+            prefs.clearPairing()
+            SupervisionService.stop(appContext)
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    isPaired = false,
+                    familyId = null,
+                    parentUid = null,
+                    device = null,
+                    offlinePolicy = null,
+                    message = "Device unpaired from family supervision.",
+                )
+            }
+        }
+    }
+
+    fun updatePermanentNotification() {
+        if (!_uiState.value.isPaired) return
+        val statusText = when {
+            _uiState.value.effectiveLockReason != null ->
+                appContext.getString(R.string.notif_supervision_locked_body)
+            !_uiState.value.isOnline ->
+                appContext.getString(R.string.notif_supervision_offline_body)
+            else ->
+                appContext.getString(R.string.notif_supervision_body)
+        }
+        SupervisionService.showOrUpdate(appContext, statusText)
+    }
+
+    fun clearBanner() {
+        _uiState.update { it.copy(message = null, error = null) }
+    }
+}

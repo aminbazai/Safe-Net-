@@ -1,0 +1,211 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user role and active family linkage.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "role": { "type": "string", "enum": ["PARENT", "CHILD"], "description": "Selected device supervision role." },
+        "displayName": { "type": "string", "description": "User display name (1-60 chars)." },
+        "familyId": { "type": "string", "description": "Active family ID once created or paired." },
+        "childName": { "type": "string", "description": "Optional child label when in CHILD role." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "role", "displayName", "createdAt", "updatedAt"]
+    },
+    "Family": {
+      "title": "Family",
+      "description": "Parent-owned family group containing supervised child devices.",
+      "type": "object",
+      "properties": {
+        "parentUid": { "type": "string", "description": "Immutable parent Firebase Auth UID." },
+        "familyName": { "type": "string", "description": "Display name for the family group." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["parentUid", "familyName", "createdAt", "updatedAt"]
+    },
+    "PairingCode": {
+      "title": "PairingCode",
+      "description": "Single-use expiring QR pairing token created by a parent to link one child phone.",
+      "type": "object",
+      "properties": {
+        "parentUid": { "type": "string", "description": "Creator parent UID." },
+        "familyId": { "type": "string", "description": "Target family ID." },
+        "code": { "type": "string", "description": "Unique one-time pairing token matching document ID." },
+        "childName": { "type": "string", "description": "Suggested child device label." },
+        "status": { "type": "string", "enum": ["PENDING", "REDEEMED", "EXPIRED"] },
+        "redeemedByUid": { "type": "string", "description": "Child UID that redeemed this token." },
+        "expiresAtMillis": { "type": "integer", "description": "Epoch milliseconds when token expires." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["parentUid", "familyId", "code", "childName", "status", "expiresAtMillis", "createdAt", "updatedAt"]
+    },
+    "ChildDevice": {
+      "title": "ChildDevice",
+      "description": "Supervised child device status, screen-time/bedtime rules, lock state, and latest location.",
+      "type": "object",
+      "properties": {
+        "childUid": { "type": "string" },
+        "parentUid": { "type": "string" },
+        "memberUids": { "type": "array", "description": "Exactly [parentUid, childUid] for flat rule evaluation." },
+        "childName": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "pairingCode": { "type": "string" },
+        "locked": { "type": "boolean" },
+        "lockReason": { "type": "string" },
+        "dailyLimitMinutes": { "type": "integer" },
+        "usedTodayMinutes": { "type": "integer" },
+        "bedtimeEnabled": { "type": "boolean" },
+        "bedtimeStartHour": { "type": "integer" },
+        "bedtimeStartMinute": { "type": "integer" },
+        "bedtimeEndHour": { "type": "integer" },
+        "bedtimeEndMinute": { "type": "integer" },
+        "deviceAdminActive": { "type": "boolean" },
+        "supervisionVisible": { "type": "boolean", "description": "Always true; enforces no hidden mode." },
+        "locationSharingEnabled": { "type": "boolean" },
+        "batteryPercent": { "type": "integer" },
+        "onlineStatus": { "type": "string", "enum": ["ONLINE", "OFFLINE"] },
+        "lastLatitude": { "type": "number" },
+        "lastLongitude": { "type": "number" },
+        "lastAccuracyMeters": { "type": "number" },
+        "lastLocationLabel": { "type": "string" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "resetTokenReady": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["childUid", "parentUid", "memberUids", "childName", "deviceName", "locked", "lockReason", "dailyLimitMinutes", "usedTodayMinutes", "bedtimeEnabled", "bedtimeStartHour", "bedtimeStartMinute", "bedtimeEndHour", "bedtimeEndMinute", "deviceAdminActive", "supervisionVisible", "locationSharingEnabled", "batteryPercent", "onlineStatus", "createdAt", "updatedAt"]
+    },
+    "AppRule": {
+      "title": "AppRule",
+      "description": "Synced installed app usage entry and parent allow/block decision.",
+      "type": "object",
+      "properties": {
+        "parentUid": { "type": "string" },
+        "childUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "packageName": { "type": "string" },
+        "appLabel": { "type": "string" },
+        "usageMinutesToday": { "type": "integer" },
+        "blocked": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["parentUid", "childUid", "memberUids", "packageName", "appLabel", "usageMinutesToday", "blocked", "updatedAt"]
+    },
+    "SecurityAction": {
+      "title": "SecurityAction",
+      "description": "One-time parent-initiated Device Owner action such as resetPasswordWithToken.",
+      "type": "object",
+      "properties": {
+        "parentUid": { "type": "string" },
+        "childUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "actionType": { "type": "string", "enum": ["RESET_PASSWORD"] },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "FAILED"] },
+        "tempPasscode": { "type": "string", "description": "Cleared immediately after child executes resetPasswordWithToken." },
+        "resultNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["parentUid", "childUid", "memberUids", "actionType", "status", "resultNote", "createdAt", "updatedAt"]
+    },
+    "LocationPoint": {
+      "title": "LocationPoint",
+      "description": "Immutable child location sample retained for 30 days.",
+      "type": "object",
+      "properties": {
+        "parentUid": { "type": "string" },
+        "childUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "accuracyMeters": { "type": "number" },
+        "label": { "type": "string" },
+        "source": { "type": "string", "enum": ["GPS", "NETWORK", "MANUAL_CHECKIN"] },
+        "recordedAt": { "type": "string", "format": "date-time" },
+        "expiresAtMillis": { "type": "integer" }
+      },
+      "required": ["parentUid", "childUid", "memberUids", "latitude", "longitude", "accuracyMeters", "label", "source", "recordedAt", "expiresAtMillis"]
+    },
+    "SafeZone": {
+      "title": "SafeZone",
+      "description": "Parent-configured geofence zone for arrival and departure alerts.",
+      "type": "object",
+      "properties": {
+        "parentUid": { "type": "string" },
+        "childUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "radiusMeters": { "type": "number" },
+        "notifyOnEnter": { "type": "boolean" },
+        "notifyOnExit": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["parentUid", "childUid", "memberUids", "name", "latitude", "longitude", "radiusMeters", "notifyOnEnter", "notifyOnExit", "active", "createdAt", "updatedAt"]
+    },
+    "SafetyAlert": {
+      "title": "SafetyAlert",
+      "description": "Supervision event log (safe zones, lock/unlock, bedtime, pairing) retained for 30 days.",
+      "type": "object",
+      "properties": {
+        "parentUid": { "type": "string" },
+        "childUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "type": { "type": "string", "enum": ["ZONE_ENTER", "ZONE_EXIT", "LOCKED", "UNLOCKED", "BEDTIME", "PAIRED", "UNPAIRED", "LIMIT_REACHED", "APP_BLOCKED", "PASSWORD_RESET"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "zoneName": { "type": "string" },
+        "acknowledged": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAtMillis": { "type": "integer" }
+      },
+      "required": ["parentUid", "childUid", "memberUids", "type", "title", "message", "acknowledged", "createdAt", "expiresAtMillis"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user role and family linkage document."
+    },
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/Family" },
+      "description": "Parent-owned family group."
+    },
+    "/pairingCodes/{code}": {
+      "schema": { "$ref": "#/entities/PairingCode" },
+      "description": "One-time QR pairing codes with expiration and atomic redemption."
+    },
+    "/families/{familyId}/children/{childId}": {
+      "schema": { "$ref": "#/entities/ChildDevice" },
+      "description": "Paired child device profile, live status, and active supervision rules."
+    },
+    "/families/{familyId}/children/{childId}/appRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/AppRule" },
+      "description": "Installed app usage and parent allow/block rule."
+    },
+    "/families/{familyId}/children/{childId}/securityActions/{actionId}": {
+      "schema": { "$ref": "#/entities/SecurityAction" },
+      "description": "One-time Device Owner password reset request queue."
+    },
+    "/families/{familyId}/children/{childId}/locationHistory/{pointId}": {
+      "schema": { "$ref": "#/entities/LocationPoint" },
+      "description": "30-day child location breadcrumbs."
+    },
+    "/families/{familyId}/children/{childId}/safeZones/{zoneId}": {
+      "schema": { "$ref": "#/entities/SafeZone" },
+      "description": "Parent-managed geofences."
+    },
+    "/families/{familyId}/children/{childId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SafetyAlert" },
+      "description": "30-day supervision and safe-zone alert log."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "SafeNest",
+  "description": "Transparent Parent and Child supervision app with one-time QR pairing, lock and bedtime controls, live location and safe-zone alerts, offline rule enforcement, and 30-day history retention.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

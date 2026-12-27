@@ -1,0 +1,883 @@
+package com.example.ui.parent
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.BedtimeHelper
+import com.example.data.model.ChildDevice
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
+import com.example.ui.components.formatRelativeTimestamp
+import com.example.ui.theme.StatusLocked
+import com.example.ui.theme.StatusLockedContainer
+import com.example.ui.theme.StatusSafe
+import com.example.ui.theme.StatusSafeContainer
+import com.example.ui.theme.StatusWarning
+import com.example.ui.theme.StatusWarningContainer
+import kotlin.math.roundToInt
+
+enum class ParentTab(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val tag: String,
+) {
+    OVERVIEW("Home", Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "parent_tab_home"),
+    APPS("Apps", Icons.Filled.Apps, Icons.Outlined.Apps, "parent_tab_apps"),
+    LOCATION("Location", Icons.Filled.LocationOn, Icons.Outlined.LocationOn, "parent_tab_location"),
+    PAIRING("Pair", Icons.Filled.QrCode2, Icons.Outlined.QrCode2, "parent_tab_pair"),
+    SETUP("Setup", Icons.Filled.Security, Icons.Outlined.Security, "parent_tab_setup"),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ParentHomeScreen(
+    viewModel: ParentViewModel,
+    onSwitchRole: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var activeTab by remember { mutableStateOf(ParentTab.OVERVIEW) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.message, state.error) {
+        val text = state.error ?: state.message ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(text)
+        viewModel.clearBanner()
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 840.dp
+
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                    ),
+                    title = {
+                        Column {
+                            Text(
+                                text = state.family?.familyName ?: "SafeNest Parent",
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(
+                                text = "${state.children.size} supervised ${if (state.children.size == 1) "phone" else "phones"} · Visible mode",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = onSwitchRole,
+                            modifier = Modifier.testTag("parent_switch_role_button"),
+                        ) {
+                            Icon(Icons.Filled.SwapHoriz, contentDescription = "Switch device role")
+                        }
+                        IconButton(
+                            onClick = onSignOut,
+                            modifier = Modifier.testTag("parent_sign_out_button"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Sign out")
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                if (!useRail) {
+                    NavigationBar(windowInsets = WindowInsets.navigationBars) {
+                        ParentTab.entries.forEach { tab ->
+                            val selected = activeTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { activeTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label,
+                                    )
+                                },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag(tab.tag),
+                            )
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (useRail) {
+                    NavigationRail(
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars),
+                    ) {
+                        Spacer(Modifier.height(12.dp))
+                        ParentTab.entries.forEach { tab ->
+                            val selected = activeTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { activeTab = tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.label,
+                                    )
+                                },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag(tab.tag),
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    contentAlignment = Alignment.TopCenter,
+                    modifier = Modifier.weight(1f).fillMaxSize(),
+                ) {
+                    when {
+                        state.isInitializing -> {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                CircularProgressIndicator()
+                                Spacer(Modifier.height(12.dp))
+                                Text("Loading your family dashboard…", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+
+                        activeTab == ParentTab.OVERVIEW -> ParentOverviewTab(
+                            state = state,
+                            onSelectChild = viewModel::selectChild,
+                            onToggleLock = viewModel::toggleLock,
+                            onSaveSchedule = viewModel::saveSchedule,
+                            onGoToPairing = { activeTab = ParentTab.PAIRING },
+                            onUnpair = viewModel::unpairSelectedChild,
+                        )
+
+                        activeTab == ParentTab.APPS -> ParentAppsTab(
+                            state = state,
+                            onSelectChild = viewModel::selectChild,
+                            onToggleAppBlocked = viewModel::toggleAppBlocked,
+                            onRequestPasswordReset = viewModel::requestPasswordReset,
+                        )
+
+                        activeTab == ParentTab.LOCATION -> ParentLocationTab(
+                            state = state,
+                            onSelectChild = viewModel::selectChild,
+                            onAddSafeZone = viewModel::addSafeZone,
+                            onToggleZone = viewModel::toggleZoneActive,
+                            onDeleteZone = viewModel::deleteZone,
+                            onAcknowledgeAlert = viewModel::acknowledgeAlert,
+                            onPurgeExpired = viewModel::purgeExpiredHistory,
+                        )
+
+                        activeTab == ParentTab.PAIRING -> ParentPairingTab(
+                            state = state,
+                            onGenerateCode = viewModel::generatePairingCode,
+                            onCancelCode = viewModel::cancelPairingCode,
+                        )
+
+                        activeTab == ParentTab.SETUP -> ParentRoadmapTab()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ParentOverviewTab(
+    state: ParentUiState,
+    onSelectChild: (String) -> Unit,
+    onToggleLock: (ChildDevice, Boolean, String) -> Unit,
+    onSaveSchedule: (ChildDevice, Long, Boolean, Int, Int, Int, Int, Boolean) -> Unit,
+    onGoToPairing: () -> Unit,
+    onUnpair: (ChildDevice) -> Unit,
+) {
+    var showLockDialog by remember { mutableStateOf(false) }
+    var showScheduleDialog by remember { mutableStateOf(false) }
+    var showUnpairDialog by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 680.dp),
+    ) {
+        if (state.children.isEmpty()) {
+            item {
+                EmptyPairedCard(onGoToPairing = onGoToPairing)
+            }
+        } else {
+            if (state.children.size > 1) {
+                item {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        state.children.forEach { child ->
+                            FilterChip(
+                                selected = state.selectedChild?.childUid == child.childUid,
+                                onClick = { onSelectChild(child.childUid) },
+                                label = { Text(child.childName) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            val child = state.selectedChild
+            if (child != null) {
+                item {
+                    ChildHeroStatusCard(
+                        child = child,
+                        onLockClick = {
+                            if (child.locked) onToggleLock(child, false, "")
+                            else showLockDialog = true
+                        },
+                        onEditSchedule = { showScheduleDialog = true },
+                        isBusy = state.isBusy,
+                    )
+                }
+
+                item {
+                    DailyLimitCard(
+                        child = child,
+                        onEditSchedule = { showScheduleDialog = true },
+                    )
+                }
+
+                item {
+                    BedtimeCard(
+                        child = child,
+                        onEditSchedule = { showScheduleDialog = true },
+                    )
+                }
+
+                item {
+                    DeviceTransparencyStatusCard(
+                        child = child,
+                        onUnpairClick = { showUnpairDialog = true },
+                    )
+                }
+
+                val activeZoneAlerts = state.alerts.count { !it.acknowledged }
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(16.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Recent alerts & safe zones", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "$activeZoneAlerts unread · ${state.safeZones.count { it.active }} active safe zones",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            StatusPill(
+                                label = "30d auto-expiry",
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val child = state.selectedChild
+    if (showLockDialog && child != null) {
+        LockReasonDialog(
+            childName = child.childName,
+            onDismiss = { showLockDialog = false },
+            onConfirm = { reason ->
+                showLockDialog = false
+                onToggleLock(child, true, reason)
+            },
+        )
+    }
+    if (showScheduleDialog && child != null) {
+        ScheduleEditorDialog(
+            child = child,
+            onDismiss = { showScheduleDialog = false },
+            onSave = { limit, bedEnabled, sH, sM, eH, eM, locEnabled ->
+                showScheduleDialog = false
+                onSaveSchedule(child, limit, bedEnabled, sH, sM, eH, eM, locEnabled)
+            },
+        )
+    }
+    if (showUnpairDialog && child != null) {
+        AlertDialog(
+            onDismissRequest = { showUnpairDialog = false },
+            title = { Text("Unpair ${child.childName}'s phone?") },
+            text = { Text("Supervision stops on the child phone right away. You can re-pair anytime with a new one-time QR code.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUnpairDialog = false
+                        onUnpair(child)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) { Text("Unpair") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnpairDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun EmptyPairedCard(onGoToPairing: () -> Unit) {
+    Card(
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(28.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.QrCode2,
+                    contentDescription = "Pair a phone",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("Pair your child's phone", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Generate a single-use QR code valid for 15 minutes. Scan it from SafeNest on your child's device to start transparent supervision.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(20.dp))
+            Button(
+                onClick = onGoToPairing,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("empty_state_pair_button"),
+            ) {
+                Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Generate One-Time QR Code")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChildHeroStatusCard(
+    child: ChildDevice,
+    onLockClick: () -> Unit,
+    onEditSchedule: () -> Unit,
+    isBusy: Boolean,
+) {
+    val isPaused = child.locked || child.isInBedtimeWindow || child.isDailyLimitReached
+    Card(
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isPaused) StatusLockedContainer.copy(alpha = 0.72f)
+            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = child.childName,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "${child.deviceName} · Seen ${formatRelativeTimestamp(child.lastSeenAt)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                StatusPill(
+                    label = if (isPaused) "Paused" else "Active",
+                    containerColor = if (isPaused) StatusLocked else StatusSafe,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    icon = if (isPaused) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusPill(
+                    label = "${child.batteryPercent}%",
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    icon = Icons.Filled.BatteryChargingFull,
+                )
+                StatusPill(
+                    label = if (child.onlineStatus == "ONLINE") "Online" else "Offline",
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    icon = if (child.onlineStatus == "ONLINE") Icons.Filled.Wifi else Icons.Filled.WifiOff,
+                )
+                StatusPill(
+                    label = if (child.deviceAdminActive) "Lock ready" else "Admin off",
+                    containerColor = if (child.deviceAdminActive) StatusSafeContainer else StatusWarningContainer,
+                    contentColor = if (child.deviceAdminActive) StatusSafe else StatusWarning,
+                )
+            }
+
+            AnimatedVisibility(visible = child.effectiveLockReason != null) {
+                Text(
+                    text = "Active rule: ${child.effectiveLockReason.orEmpty()}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = StatusLocked,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = onLockClick,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (child.locked) StatusSafe else StatusLocked,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("toggle_lock_button"),
+                ) {
+                    Icon(
+                        imageVector = if (child.locked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (child.locked) "Unlock Now" else "Lock Phone")
+                }
+
+                OutlinedButton(
+                    onClick = onEditSchedule,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .height(50.dp)
+                        .testTag("edit_rules_button"),
+                ) {
+                    Icon(Icons.Filled.Tune, contentDescription = "Edit rules", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Rules")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyLimitCard(
+    child: ChildDevice,
+    onEditSchedule: () -> Unit,
+) {
+    val progress = if (child.dailyLimitMinutes > 0L) {
+        (child.usedTodayMinutes.toFloat() / child.dailyLimitMinutes.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onEditSchedule),
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            SectionHeader(
+                title = "Daily Screen-Time Limit",
+                subtitle = "Enforced online & offline from saved rule cache",
+                trailing = {
+                    Icon(Icons.Filled.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                },
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "${BedtimeHelper.formatDuration(child.usedTodayMinutes)} used",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = if (child.dailyLimitMinutes == 0L) "No limit"
+                    else "${BedtimeHelper.formatDuration(child.dailyLimitMinutes)} limit",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { progress },
+                color = if (progress >= 1f) StatusLocked else MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BedtimeCard(
+    child: ChildDevice,
+    onEditSchedule: () -> Unit,
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onEditSchedule),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(18.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.tertiaryContainer),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Bedtime,
+                    contentDescription = "Bedtime schedule",
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Bedtime Schedule", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = if (child.bedtimeEnabled) {
+                        BedtimeHelper.formatWindow(
+                            child.bedtimeStartHour.toInt(),
+                            child.bedtimeStartMinute.toInt(),
+                            child.bedtimeEndHour.toInt(),
+                            child.bedtimeEndMinute.toInt(),
+                        )
+                    } else "Off",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            StatusPill(
+                label = when {
+                    !child.bedtimeEnabled -> "Off"
+                    child.isInBedtimeWindow -> "Active now"
+                    else -> "Scheduled"
+                },
+                containerColor = if (child.isInBedtimeWindow) StatusWarningContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = if (child.isInBedtimeWindow) StatusWarning else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeviceTransparencyStatusCard(
+    child: ChildDevice,
+    onUnpairClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.padding(16.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Permanent supervision banner ON", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Location sharing: ${if (child.locationSharingEnabled) "Enabled" else "Paused"} · No hidden mode",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+            TextButton(onClick = onUnpairClick) {
+                Text("Unpair", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LockReasonDialog(
+    childName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var reason by remember { mutableStateOf("Time for a break") }
+    val presets = listOf("Time for a break", "Homework time", "Dinner together", "Bedtime")
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Pause $childName's phone") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "The child phone shows this clear message and enforces the lock even offline.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it.take(120) },
+                    label = { Text("Reason shown to child") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    presets.forEach { preset ->
+                        FilterChip(
+                            selected = reason == preset,
+                            onClick = { reason = preset },
+                            label = { Text(preset) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(reason) },
+                colors = ButtonDefaults.buttonColors(containerColor = StatusLocked),
+            ) { Text("Lock Now") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun ScheduleEditorDialog(
+    child: ChildDevice,
+    onDismiss: () -> Unit,
+    onSave: (Long, Boolean, Int, Int, Int, Int, Boolean) -> Unit,
+) {
+    var limitMinutes by remember { mutableFloatStateOf(child.dailyLimitMinutes.toFloat()) }
+    var bedtimeEnabled by remember { mutableStateOf(child.bedtimeEnabled) }
+    var startHour by remember { mutableIntStateOf(child.bedtimeStartHour.toInt()) }
+    var endHour by remember { mutableIntStateOf(child.bedtimeEndHour.toInt()) }
+    var locationEnabled by remember { mutableStateOf(child.locationSharingEnabled) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rules for ${child.childName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Daily limit: ${if (limitMinutes.roundToInt() == 0) "Unlimited" else BedtimeHelper.formatDuration(limitMinutes.roundToInt().toLong())}",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Slider(
+                    value = limitMinutes,
+                    onValueChange = { limitMinutes = it },
+                    valueRange = 0f..480f,
+                    steps = 31,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Bedtime lock", style = MaterialTheme.typography.titleSmall)
+                    Switch(checked = bedtimeEnabled, onCheckedChange = { bedtimeEnabled = it })
+                }
+                if (bedtimeEnabled) {
+                    Text(
+                        text = "Starts at %02d:00".format(startHour),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Slider(
+                        value = startHour.toFloat(),
+                        onValueChange = { startHour = it.roundToInt() },
+                        valueRange = 18f..23f,
+                        steps = 4,
+                    )
+                    Text(
+                        text = "Ends at %02d:00".format(endHour),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Slider(
+                        value = endHour.toFloat(),
+                        onValueChange = { endHour = it.roundToInt() },
+                        valueRange = 5f..10f,
+                        steps = 4,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Location sharing", style = MaterialTheme.typography.titleSmall)
+                    Switch(checked = locationEnabled, onCheckedChange = { locationEnabled = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        limitMinutes.roundToInt().toLong(),
+                        bedtimeEnabled,
+                        startHour,
+                        0,
+                        endHour,
+                        0,
+                        locationEnabled,
+                    )
+                },
+            ) { Text("Save Rules") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}

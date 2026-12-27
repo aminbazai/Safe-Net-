@@ -1,0 +1,236 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.local.DevicePrefs
+import com.example.data.local.SafeNestDatabase
+import com.example.data.model.UserProfile
+import com.example.data.model.UserRole
+import com.example.data.remote.SafeNestRepository
+import com.example.device.NetworkMonitor
+import com.example.service.SupervisionService
+import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.signOutSafely
+import com.example.ui.child.ChildHomeScreen
+import com.example.ui.child.ChildViewModel
+import com.example.ui.onboarding.RoleSelectionScreen
+import com.example.ui.parent.ParentHomeScreen
+import com.example.ui.parent.ParentViewModel
+import com.example.ui.theme.SafeNestTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            SafeNestTheme {
+                Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+                    SafeNestApp()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SafeNestApp() {
+    val auth = remember { Firebase.auth }
+    var currentUser by remember { mutableStateOf(auth.currentUser) }
+
+    DisposableEffect(auth) {
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUser = firebaseAuth.currentUser
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(onAuthSuccess = { currentUser = auth.currentUser })
+    } else {
+        key(user.uid) {
+            AuthenticatedHost(
+                userId = user.uid,
+                displayName = user.displayName ?: user.email?.substringBefore("@") ?: "Family Member",
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedHost(
+    userId: String,
+    displayName: String,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember(context) { DevicePrefs(context.applicationContext) }
+    val repository = remember(context) {
+        val db = FirebaseFirestore.getInstance(context.applicationContext.getString(R.string.firestore_database_id))
+        SafeNestRepository(db)
+    }
+
+    val localSession by prefs.sessionFlow.collectAsStateWithLifecycle(initialValue = null)
+    var profile by remember { mutableStateOf<UserProfile?>(null) }
+    var profileLoaded by remember { mutableStateOf(false) }
+    var isSavingRole by remember { mutableStateOf(false) }
+    var roleError by remember { mutableStateOf<String?>(null) }
+    var forceRolePicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(userId) {
+        repository.observeUserProfile(userId)
+            .catch { error ->
+                val fs = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fs == null && error is CancellationException) throw error
+                profileLoaded = true
+            }
+            .collect { remote ->
+                profile = remote
+                profileLoaded = true
+                val remoteRole = UserRole.safeParse(remote?.role)
+                if (remoteRole != null && localSession?.role == null) {
+                    prefs.saveRole(remoteRole)
+                }
+            }
+    }
+
+    val activeRole = if (forceRolePicker) {
+        null
+    } else {
+        localSession?.role ?: UserRole.safeParse(profile?.role)
+    }
+
+    val doSignOut: () -> Unit = {
+        SupervisionService.stop(context)
+        signOutSafely(context, scope)
+    }
+
+    when {
+        localSession == null || (!profileLoaded && activeRole == null) -> {
+            Column(
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                CircularProgressIndicator()
+                Spacer(Modifier.height(12.dp))
+                Text("Opening SafeNest…")
+            }
+        }
+
+        activeRole == null -> {
+            RoleSelectionScreen(
+                displayName = displayName,
+                isSaving = isSavingRole,
+                errorMessage = roleError,
+                onSelectRole = { role ->
+                    scope.launch {
+                        isSavingRole = true
+                        roleError = null
+                        prefs.saveRole(role)
+                        val res = repository.saveUserRole(role, displayName, familyId = profile?.familyId)
+                        isSavingRole = false
+                        if (res.isSuccess) {
+                            forceRolePicker = false
+                        } else {
+                            // Keep local role so user can proceed offline; surface message only if needed
+                            forceRolePicker = false
+                        }
+                    }
+                },
+                onSignOut = doSignOut,
+            )
+        }
+
+        activeRole == UserRole.PARENT -> {
+            val parentVm: ParentViewModel = viewModel(
+                key = "parent_$userId",
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY])
+                        val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                        ParentViewModel(
+                            repository = SafeNestRepository(db),
+                            currentUserId = userId,
+                            displayName = displayName,
+                        )
+                    }
+                },
+            )
+            ParentHomeScreen(
+                viewModel = parentVm,
+                onSwitchRole = { forceRolePicker = true },
+                onSignOut = doSignOut,
+            )
+        }
+
+        activeRole == UserRole.CHILD -> {
+            val childVm: ChildViewModel = viewModel(
+                key = "child_$userId",
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY])
+                        val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                        val dao = SafeNestDatabase.getInstance(app).supervisionDao()
+                        ChildViewModel(
+                            appContext = app,
+                            repository = SafeNestRepository(db),
+                            dao = dao,
+                            prefs = DevicePrefs(app),
+                            networkMonitor = NetworkMonitor(app),
+                            currentUserId = userId,
+                            displayName = displayName,
+                            initialFamilyId = profile?.familyId,
+                            initialParentUid = localSession?.parentUid,
+                        )
+                    }
+                },
+            )
+            ChildHomeScreen(
+                viewModel = childVm,
+                onSwitchRole = { forceRolePicker = true },
+                onSignOut = doSignOut,
+            )
+        }
+    }
+}
