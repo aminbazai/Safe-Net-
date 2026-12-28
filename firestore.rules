@@ -86,6 +86,11 @@ service cloud.firestore {
              (!('lastLocationLabel' in data) || (data.lastLocationLabel is string && data.lastLocationLabel.size() <= 120)) &&
              (!('lastSeenAt' in data) || data.lastSeenAt is timestamp) &&
              (!('resetTokenReady' in data) || data.resetTokenReady is bool) &&
+             (!('schoolModeEnabled' in data) || data.schoolModeEnabled is bool) &&
+             (!('schoolStartHour' in data) || (data.schoolStartHour is int && data.schoolStartHour >= 0 && data.schoolStartHour <= 23)) &&
+             (!('schoolStartMinute' in data) || (data.schoolStartMinute is int && data.schoolStartMinute >= 0 && data.schoolStartMinute <= 59)) &&
+             (!('schoolEndHour' in data) || (data.schoolEndHour is int && data.schoolEndHour >= 0 && data.schoolEndHour <= 23)) &&
+             (!('schoolEndMinute' in data) || (data.schoolEndMinute is int && data.schoolEndMinute >= 0 && data.schoolEndMinute <= 59)) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -98,6 +103,7 @@ service cloud.firestore {
              data.appLabel is string && data.appLabel.size() >= 1 && data.appLabel.size() <= 80 &&
              data.usageMinutesToday is int && data.usageMinutesToday >= 0 && data.usageMinutesToday <= 1440 &&
              data.blocked is bool &&
+             (!('dailyLimitMinutes' in data) || (data.dailyLimitMinutes is int && data.dailyLimitMinutes >= 0 && data.dailyLimitMinutes <= 1440)) &&
              data.updatedAt is timestamp;
     }
 
@@ -150,13 +156,38 @@ service cloud.firestore {
                data.type == 'LOCKED' || data.type == 'UNLOCKED' ||
                data.type == 'BEDTIME' || data.type == 'PAIRED' ||
                data.type == 'UNPAIRED' || data.type == 'LIMIT_REACHED' ||
-               data.type == 'APP_BLOCKED' || data.type == 'PASSWORD_RESET'
+               data.type == 'APP_BLOCKED' || data.type == 'PASSWORD_RESET' ||
+               data.type == 'SOS' || data.type == 'TIME_REQUEST' ||
+               data.type == 'SCREEN_SHARE'
              ) &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
              data.message is string && data.message.size() >= 1 && data.message.size() <= 240 &&
              (!('zoneName' in data) || (data.zoneName is string && data.zoneName.size() <= 60)) &&
              data.acknowledged is bool &&
              data.createdAt is timestamp &&
+             data.expiresAtMillis is int && data.expiresAtMillis > 0;
+    }
+
+    function isValidTimeRequest(data) {
+      return data.parentUid is string && data.parentUid.size() >= 1 && data.parentUid.size() <= 128 &&
+             data.childUid is string && data.childUid.size() >= 1 && data.childUid.size() <= 128 &&
+             isValidMemberPair(data.memberUids) &&
+             data.requestedMinutes is int && data.requestedMinutes >= 5 && data.requestedMinutes <= 120 &&
+             data.reason is string && data.reason.size() <= 120 &&
+             data.status is string && (data.status == 'PENDING' || data.status == 'APPROVED' || data.status == 'DENIED') &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             data.expiresAtMillis is int && data.expiresAtMillis > 0;
+    }
+
+    function isValidScreenRequest(data) {
+      return data.parentUid is string && data.parentUid.size() >= 1 && data.parentUid.size() <= 128 &&
+             data.childUid is string && data.childUid.size() >= 1 && data.childUid.size() <= 128 &&
+             isValidMemberPair(data.memberUids) &&
+             data.status is string && (data.status == 'PENDING' || data.status == 'ACCEPTED' || data.status == 'DECLINED' || data.status == 'ENDED') &&
+             data.note is string && data.note.size() <= 160 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
              data.expiresAtMillis is int && data.expiresAtMillis > 0;
     }
 
@@ -277,7 +308,9 @@ service cloud.firestore {
                              incoming().diff(existing()).affectedKeys().hasOnly([
                                'childName', 'locked', 'lockReason', 'dailyLimitMinutes',
                                'bedtimeEnabled', 'bedtimeStartHour', 'bedtimeStartMinute',
-                               'bedtimeEndHour', 'bedtimeEndMinute', 'locationSharingEnabled', 'updatedAt'
+                               'bedtimeEndHour', 'bedtimeEndMinute', 'locationSharingEnabled',
+                               'schoolModeEnabled', 'schoolStartHour', 'schoolStartMinute',
+                               'schoolEndHour', 'schoolEndMinute', 'updatedAt'
                              ])) ||
                            (request.auth.uid == existing().childUid &&
                              incoming().diff(existing()).affectedKeys().hasOnly([
@@ -414,7 +447,7 @@ service cloud.firestore {
                            isTimestampLeNow(incoming().updatedAt) &&
                            (
                              (request.auth.uid == existing().parentUid &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['blocked', 'updatedAt'])) ||
+                               incoming().diff(existing()).affectedKeys().hasOnly(['blocked', 'dailyLimitMinutes', 'updatedAt'])) ||
                              (request.auth.uid == existing().childUid &&
                                incoming().diff(existing()).affectedKeys().hasOnly(['appLabel', 'usageMinutesToday', 'updatedAt']))
                            );
@@ -458,6 +491,87 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tempPasscode', 'resultNote', 'updatedAt']);
 
           allow delete: if isSignedIn() && isValidId(actionId) && request.auth.uid == existing().parentUid;
+        }
+
+        // 9. Child extra screen-time requests ("Ask for +15m / +30m")
+        match /timeRequests/{requestId} {
+          allow get: if isSignedIn() && isValidId(requestId) && request.auth.uid in existing().memberUids;
+          allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+          allow create: if isSignedIn() &&
+                           isValidId(familyId) &&
+                           isValidId(childId) &&
+                           isValidId(requestId) &&
+                           incoming().keys().hasAll(['parentUid', 'childUid', 'memberUids', 'requestedMinutes', 'reason', 'status', 'createdAt', 'updatedAt', 'expiresAtMillis']) &&
+                           incoming().keys().hasOnly(['parentUid', 'childUid', 'memberUids', 'requestedMinutes', 'reason', 'status', 'createdAt', 'updatedAt', 'expiresAtMillis']) &&
+                           isValidTimeRequest(incoming()) &&
+                           incoming().childUid == childId &&
+                           request.auth.uid == childId &&
+                           incoming().status == 'PENDING' &&
+                           isTimestampLeNow(incoming().createdAt) &&
+                           isTimestampLeNow(incoming().updatedAt) &&
+                           exists(/databases/$(database)/documents/families/$(familyId)/children/$(childId)) &&
+                           incoming().parentUid == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.parentUid &&
+                           incoming().memberUids == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.memberUids;
+
+          allow update: if isSignedIn() &&
+                           isValidId(requestId) &&
+                           isValidTimeRequest(incoming()) &&
+                           existing().status == 'PENDING' &&
+                           request.auth.uid == existing().parentUid &&
+                           incoming().parentUid == existing().parentUid &&
+                           incoming().childUid == existing().childUid &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().requestedMinutes == existing().requestedMinutes &&
+                           incoming().reason == existing().reason &&
+                           incoming().createdAt == existing().createdAt &&
+                           isTimestampLeNow(incoming().updatedAt) &&
+                           (incoming().status == 'APPROVED' || incoming().status == 'DENIED') &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+          allow delete: if isSignedIn() && isValidId(requestId) && request.auth.uid in existing().memberUids;
+        }
+
+        // 10. Explicit per-session consent requests for live screen view
+        match /screenRequests/{requestId} {
+          allow get: if isSignedIn() && isValidId(requestId) && request.auth.uid in existing().memberUids;
+          allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+          allow create: if isSignedIn() &&
+                           isValidId(familyId) &&
+                           isValidId(childId) &&
+                           isValidId(requestId) &&
+                           incoming().keys().hasAll(['parentUid', 'childUid', 'memberUids', 'status', 'note', 'createdAt', 'updatedAt', 'expiresAtMillis']) &&
+                           incoming().keys().hasOnly(['parentUid', 'childUid', 'memberUids', 'status', 'note', 'createdAt', 'updatedAt', 'expiresAtMillis']) &&
+                           isValidScreenRequest(incoming()) &&
+                           incoming().parentUid == request.auth.uid &&
+                           incoming().childUid == childId &&
+                           incoming().status == 'PENDING' &&
+                           isTimestampLeNow(incoming().createdAt) &&
+                           isTimestampLeNow(incoming().updatedAt) &&
+                           exists(/databases/$(database)/documents/families/$(familyId)/children/$(childId)) &&
+                           incoming().parentUid == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.parentUid &&
+                           incoming().memberUids == get(/databases/$(database)/documents/families/$(familyId)/children/$(childId)).data.memberUids;
+
+          allow update: if isSignedIn() &&
+                           isValidId(requestId) &&
+                           isValidScreenRequest(incoming()) &&
+                           incoming().parentUid == existing().parentUid &&
+                           incoming().childUid == existing().childUid &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().createdAt == existing().createdAt &&
+                           isTimestampLeNow(incoming().updatedAt) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt']) &&
+                           (
+                             (request.auth.uid == existing().childUid &&
+                               existing().status == 'PENDING' &&
+                               (incoming().status == 'ACCEPTED' || incoming().status == 'DECLINED')) ||
+                             (request.auth.uid in existing().memberUids &&
+                               (existing().status == 'PENDING' || existing().status == 'ACCEPTED') &&
+                               incoming().status == 'ENDED')
+                           );
+
+          allow delete: if isSignedIn() && isValidId(requestId) && request.auth.uid in existing().memberUids;
         }
       }
     }

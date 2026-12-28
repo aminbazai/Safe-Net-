@@ -13,8 +13,10 @@ import com.example.data.model.PairingCode
 import com.example.data.model.PairingStatus
 import com.example.data.model.SafeZone
 import com.example.data.model.SafetyAlert
+import com.example.data.model.ScreenViewRequest
 import com.example.data.model.SecurityAction
 import com.example.data.model.THIRTY_DAYS_MILLIS
+import com.example.data.model.TimeRequest
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.device.InstalledAppUsage
@@ -474,6 +476,11 @@ class SafeNestRepository(
         bedtimeEndHour: Int,
         bedtimeEndMinute: Int,
         locationSharingEnabled: Boolean,
+        schoolModeEnabled: Boolean = false,
+        schoolStartHour: Int = 8,
+        schoolStartMinute: Int = 0,
+        schoolEndHour: Int = 14,
+        schoolEndMinute: Int = 0,
     ): Result<Unit> {
         val path = "families/$familyId/children/$childUid"
         return try {
@@ -489,6 +496,11 @@ class SafeNestRepository(
                         "bedtimeEndHour" to bedtimeEndHour.coerceIn(0, 23).toLong(),
                         "bedtimeEndMinute" to bedtimeEndMinute.coerceIn(0, 59).toLong(),
                         "locationSharingEnabled" to locationSharingEnabled,
+                        "schoolModeEnabled" to schoolModeEnabled,
+                        "schoolStartHour" to schoolStartHour.coerceIn(0, 23).toLong(),
+                        "schoolStartMinute" to schoolStartMinute.coerceIn(0, 59).toLong(),
+                        "schoolEndHour" to schoolEndHour.coerceIn(0, 23).toLong(),
+                        "schoolEndMinute" to schoolEndMinute.coerceIn(0, 59).toLong(),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
                 ).await()
@@ -1037,6 +1049,299 @@ class SafeNestRepository(
                         "status" to if (success) "COMPLETED" else "FAILED",
                         "tempPasscode" to "",
                         "resultNote" to note.take(160),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setAppDailyLimit(
+        familyId: String,
+        child: ChildDevice,
+        rule: AppRule,
+        dailyLimitMinutes: Long,
+    ): Result<Unit> {
+        val docId = rule.id.ifBlank { AppRule.toSafeDocId(rule.packageName) }
+        val path = "families/$familyId/children/${child.childUid}/appRules/$docId"
+        return try {
+            requireUserId()
+            db.collection("families").document(familyId)
+                .collection("children").document(child.childUid)
+                .collection("appRules").document(docId)
+                .update(
+                    mapOf(
+                        "dailyLimitMinutes" to dailyLimitMinutes.coerceIn(0L, 1440L),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- SOS Emergency Alert ---
+
+    suspend fun sendSosAlert(
+        familyId: String,
+        parentUid: String,
+        childName: String,
+        latitude: Double?,
+        longitude: Double?,
+        label: String?,
+    ): Result<Unit> {
+        val childUid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "families/$familyId/children/$childUid/alerts"
+        return try {
+            val coordsText = if (latitude != null && longitude != null) {
+                " Location: ${label?.takeIf { it.isNotBlank() } ?: GeoHelper.formatCoords(latitude, longitude)} (${GeoHelper.formatCoords(latitude, longitude)})"
+            } else {
+                " Location unavailable."
+            }
+            createAlertInternal(
+                familyId = familyId,
+                childUid = childUid,
+                parentUid = parentUid,
+                type = AlertType.SOS,
+                title = "SOS from $childName",
+                message = "Urgent help requested by $childName.$coordsText",
+                zoneName = label?.take(60),
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Extra Screen-Time Requests ---
+
+    fun observeTimeRequests(familyId: String, childUid: String, currentUid: String): Flow<List<TimeRequest>> = flow {
+        val path = "families/$familyId/children/$childUid/timeRequests"
+        emitAll(
+            db.collection("families").document(familyId)
+                .collection("children").document(childUid)
+                .collection("timeRequests")
+                .whereArrayContains("memberUids", currentUid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(TimeRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                        .take(15)
+                }
+                .logAndRethrow(currentUid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun createTimeRequest(
+        familyId: String,
+        parentUid: String,
+        childName: String,
+        requestedMinutes: Long,
+        reason: String,
+    ): Result<Unit> {
+        val childUid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "families/$familyId/children/$childUid/timeRequests"
+        return try {
+            val safeMins = requestedMinutes.coerceIn(5L, 120L)
+            val safeReason = reason.trim().ifBlank { "Need a little more time" }.take(120)
+            val ref = db.collection("families").document(familyId)
+                .collection("children").document(childUid)
+                .collection("timeRequests").document()
+            ref.set(
+                mapOf(
+                    "parentUid" to parentUid,
+                    "childUid" to childUid,
+                    "memberUids" to listOf(parentUid, childUid),
+                    "requestedMinutes" to safeMins,
+                    "reason" to safeReason,
+                    "status" to "PENDING",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "expiresAtMillis" to (System.currentTimeMillis() + THIRTY_DAYS_MILLIS),
+                )
+            ).await()
+            createAlertInternal(
+                familyId = familyId,
+                childUid = childUid,
+                parentUid = parentUid,
+                type = AlertType.TIME_REQUEST,
+                title = "$childName asked for +${safeMins}m",
+                message = "Reason: $safeReason",
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun respondToTimeRequest(
+        familyId: String,
+        child: ChildDevice,
+        request: TimeRequest,
+        approved: Boolean,
+    ): Result<Unit> {
+        val path = "families/$familyId/children/${child.childUid}/timeRequests/${request.id}"
+        return try {
+            val parentUid = requireUserId()
+            val reqRef = db.collection("families").document(familyId)
+                .collection("children").document(child.childUid)
+                .collection("timeRequests").document(request.id)
+            reqRef.update(
+                mapOf(
+                    "status" to if (approved) "APPROVED" else "DENIED",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            if (approved && child.dailyLimitMinutes > 0L) {
+                val newLimit = (child.dailyLimitMinutes + request.requestedMinutes).coerceIn(0L, 1440L)
+                db.collection("families").document(familyId)
+                    .collection("children").document(child.childUid)
+                    .update(
+                        mapOf(
+                            "dailyLimitMinutes" to newLimit,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+            }
+            createAlertInternal(
+                familyId = familyId,
+                childUid = child.childUid,
+                parentUid = parentUid,
+                type = AlertType.TIME_REQUEST,
+                title = if (approved) "Approved +${request.requestedMinutes}m" else "Extra time denied",
+                message = if (approved) "Parent added +${request.requestedMinutes} min to today's limit."
+                else "Parent declined the +${request.requestedMinutes} min request.",
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Consented Live Screen View Handshake ---
+
+    fun observeScreenRequests(familyId: String, childUid: String, currentUid: String): Flow<List<ScreenViewRequest>> = flow {
+        val path = "families/$familyId/children/$childUid/screenRequests"
+        emitAll(
+            db.collection("families").document(familyId)
+                .collection("children").document(childUid)
+                .collection("screenRequests")
+                .whereArrayContains("memberUids", currentUid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ScreenViewRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                        .take(10)
+                }
+                .logAndRethrow(currentUid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun requestScreenView(
+        familyId: String,
+        child: ChildDevice,
+        note: String = "Parent asked to view your screen right now.",
+    ): Result<Unit> {
+        val path = "families/$familyId/children/${child.childUid}/screenRequests"
+        return try {
+            val parentUid = requireUserId()
+            val ref = db.collection("families").document(familyId)
+                .collection("children").document(child.childUid)
+                .collection("screenRequests").document()
+            ref.set(
+                mapOf(
+                    "parentUid" to parentUid,
+                    "childUid" to child.childUid,
+                    "memberUids" to listOf(parentUid, child.childUid),
+                    "status" to "PENDING",
+                    "note" to note.trim().take(160),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "expiresAtMillis" to (System.currentTimeMillis() + THIRTY_DAYS_MILLIS),
+                )
+            ).await()
+            createAlertInternal(
+                familyId = familyId,
+                childUid = child.childUid,
+                parentUid = parentUid,
+                type = AlertType.SCREEN_SHARE,
+                title = "Screen view requested",
+                message = "Waiting for explicit approval on ${child.childName}'s phone.",
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun respondToScreenRequest(
+        familyId: String,
+        childUid: String,
+        requestId: String,
+        accepted: Boolean,
+        note: String,
+    ): Result<Unit> {
+        val path = "families/$familyId/children/$childUid/screenRequests/$requestId"
+        return try {
+            requireUserId()
+            db.collection("families").document(familyId)
+                .collection("children").document(childUid)
+                .collection("screenRequests").document(requestId)
+                .update(
+                    mapOf(
+                        "status" to if (accepted) "ACCEPTED" else "DECLINED",
+                        "note" to note.trim().take(160),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun endScreenView(
+        familyId: String,
+        childUid: String,
+        requestId: String,
+        note: String = "Session ended",
+    ): Result<Unit> {
+        val path = "families/$familyId/children/$childUid/screenRequests/$requestId"
+        return try {
+            requireUserId()
+            db.collection("families").document(familyId)
+                .collection("children").document(childUid)
+                .collection("screenRequests").document(requestId)
+                .update(
+                    mapOf(
+                        "status" to "ENDED",
+                        "note" to note.trim().take(160),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
                 ).await()

@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.data.local.DailyUsageEntity
 import com.example.data.local.DevicePrefs
 import com.example.data.local.OfflinePolicyEntity
 import com.example.data.local.PendingLocationEntity
@@ -13,15 +14,21 @@ import com.example.data.model.AppRule
 import com.example.data.model.BedtimeHelper
 import com.example.data.model.ChildDevice
 import com.example.data.model.SafeZone
+import com.example.data.model.ScreenViewRequest
 import com.example.data.model.THIRTY_DAYS_MILLIS
+import com.example.data.model.TimeRequest
 import com.example.data.remote.SafeNestRepository
 import com.example.device.AppUsageHelper
 import com.example.device.DevicePolicyHelper
 import com.example.device.LocationTracker
 import com.example.device.NetworkMonitor
+import com.example.device.SupervisionSyncWorker
 import com.example.security.CryptoHelper
 import com.example.service.SupervisionService
 import com.google.firebase.firestore.FirebaseFirestoreException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +48,8 @@ data class ChildUiState(
     val device: ChildDevice? = null,
     val offlinePolicy: OfflinePolicyEntity? = null,
     val safeZones: List<SafeZone> = emptyList(),
+    val timeRequests: List<TimeRequest> = emptyList(),
+    val screenRequests: List<ScreenViewRequest> = emptyList(),
     val isOnline: Boolean = true,
     val pendingSyncCount: Int = 0,
     val deviceAdminActive: Boolean = false,
@@ -55,7 +64,7 @@ data class ChildUiState(
     val error: String? = null,
 ) {
     /**
-     * Evaluates active lock/bedtime/limit rules using live Firestore policy when online
+     * Evaluates active lock/bedtime/school/limit rules using live Firestore policy when online
      * or encrypted Room cached policy when offline.
      */
     val effectiveLockReason: String?
@@ -73,6 +82,13 @@ data class ChildUiState(
                     cached.bedtimeEndHour,
                     cached.bedtimeEndMinute,
                 ) -> "Bedtime schedule (${BedtimeHelper.formatWindow(cached.bedtimeStartHour, cached.bedtimeStartMinute, cached.bedtimeEndHour, cached.bedtimeEndMinute)})"
+                BedtimeHelper.isNowInBedtime(
+                    cached.schoolModeEnabled,
+                    cached.schoolStartHour,
+                    cached.schoolStartMinute,
+                    cached.schoolEndHour,
+                    cached.schoolEndMinute,
+                ) -> "School Mode (${BedtimeHelper.formatWindow(cached.schoolStartHour, cached.schoolStartMinute, cached.schoolEndHour, cached.schoolEndMinute)})"
                 cached.dailyLimitMinutes > 0L && cached.usedTodayMinutes >= cached.dailyLimitMinutes ->
                     "Daily screen-time limit reached (${cached.dailyLimitMinutes} min)"
                 else -> null
@@ -165,6 +181,7 @@ class ChildViewModel(
                         )
                     }
                     startObservingPolicy(localFamilyId)
+                    SupervisionSyncWorker.schedule(appContext)
                     updatePermanentNotification()
                 }
 
@@ -188,6 +205,7 @@ class ChildViewModel(
                             )
                         }
                         startObservingPolicy(candidateFamilyId)
+                        SupervisionSyncWorker.schedule(appContext)
                         updatePermanentNotification()
                         flushPendingLocationsAndSync()
                     } else {
@@ -245,6 +263,7 @@ class ChildViewModel(
                         )
                     }
                     startObservingPolicy(finalFamily)
+                    SupervisionSyncWorker.schedule(appContext)
                     updatePermanentNotification()
                 } else {
                     _uiState.update {
@@ -283,6 +302,7 @@ class ChildViewModel(
                             hasConfirmedRemoteDevice = false
                             dao.clearPolicy(currentUserId)
                             prefs.clearPairing()
+                            SupervisionSyncWorker.cancel(appContext)
                             SupervisionService.stop(appContext)
                             _uiState.update {
                                 it.copy(
@@ -335,8 +355,12 @@ class ChildViewModel(
                         if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
                     }
                     .collect { rules ->
-                        val blocked = rules.filter { it.blocked }.map { it.packageName }
-                        val allowed = rules.filter { !it.blocked }.map { it.packageName }
+                        val blocked = rules
+                            .filter { it.blocked || it.isLimitReached }
+                            .map { it.packageName }
+                        val allowed = rules
+                            .filter { !it.blocked && !it.isLimitReached }
+                            .map { it.packageName }
                         DevicePolicyHelper.applyBlockedPackages(appContext, blocked, allowed)
                         _uiState.update {
                             it.copy(
@@ -364,6 +388,20 @@ class ChildViewModel(
                         }
                     }
             }
+            launch {
+                repository.observeTimeRequests(familyId, currentUserId, currentUserId)
+                    .catch { e ->
+                        if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
+                    }
+                    .collect { reqs -> _uiState.update { it.copy(timeRequests = reqs) } }
+            }
+            launch {
+                repository.observeScreenRequests(familyId, currentUserId, currentUserId)
+                    .catch { e ->
+                        if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
+                    }
+                    .collect { reqs -> _uiState.update { it.copy(screenRequests = reqs) } }
+            }
         }
     }
 
@@ -382,6 +420,11 @@ class ChildViewModel(
             bedtimeStartMinute = device.bedtimeStartMinute.toInt(),
             bedtimeEndHour = device.bedtimeEndHour.toInt(),
             bedtimeEndMinute = device.bedtimeEndMinute.toInt(),
+            schoolModeEnabled = device.schoolModeEnabled,
+            schoolStartHour = device.schoolStartHour.toInt(),
+            schoolStartMinute = device.schoolStartMinute.toInt(),
+            schoolEndHour = device.schoolEndHour.toInt(),
+            schoolEndMinute = device.schoolEndMinute.toInt(),
             locationSharingEnabled = device.locationSharingEnabled,
             lastSyncedAtMillis = System.currentTimeMillis(),
         )
@@ -417,6 +460,7 @@ class ChildViewModel(
             val (totalMinutes, apps) = AppUsageHelper.collectTodayAppUsage(appContext)
             if (totalMinutes > 0L) {
                 prefs.setUsedTodayMinutes(totalMinutes)
+                recordTodayDailyUsage(totalMinutes)
             }
             if (networkMonitor.isCurrentlyOnline()) {
                 repository.syncAppUsageStats(familyId, parentUid, apps)
@@ -588,6 +632,7 @@ class ChildViewModel(
             val current = prefs.sessionFlow.first().usedTodayMinutes
             val next = (current + addMinutes).coerceIn(0L, 1440L)
             prefs.setUsedTodayMinutes(next)
+            recordTodayDailyUsage(next)
             val cached = _uiState.value.offlinePolicy
             if (cached != null) {
                 val updated = cached.copy(usedTodayMinutes = next)
@@ -601,6 +646,96 @@ class ChildViewModel(
         }
     }
 
+    private suspend fun recordTodayDailyUsage(minutes: Long) {
+        val now = System.currentTimeMillis()
+        val key = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
+        dao.upsertDailyUsage(
+            DailyUsageEntity(
+                childUid = currentUserId,
+                dateKey = key,
+                usedMinutes = minutes.coerceIn(0L, 1440L),
+                updatedAtMillis = now,
+            )
+        )
+        dao.purgeExpiredDailyUsage(now - THIRTY_DAYS_MILLIS)
+    }
+
+    fun sendSosNow() {
+        val familyId = _uiState.value.familyId ?: return
+        val parentUid = _uiState.value.parentUid ?: _uiState.value.device?.parentUid ?: return
+        val childName = _uiState.value.childName.ifBlank { displayName.ifBlank { "Child" } }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, error = null) }
+            val fix = if (LocationTracker.hasLocationPermission(appContext)) {
+                LocationTracker.fetchCurrentLocation(appContext)
+            } else null
+            if (fix != null && networkMonitor.isCurrentlyOnline()) {
+                repository.updateChildTelemetry(
+                    familyId = familyId,
+                    childUid = currentUserId,
+                    batteryPercent = DevicePolicyHelper.readBatteryPercent(appContext),
+                    usedTodayMinutes = prefs.sessionFlow.first().usedTodayMinutes,
+                    deviceAdminActive = DevicePolicyHelper.isAdminActive(appContext),
+                    onlineStatus = "ONLINE",
+                    latitude = fix.latitude,
+                    longitude = fix.longitude,
+                    accuracyMeters = fix.accuracyMeters,
+                    locationLabel = fix.label,
+                )
+            }
+            repository.sendSosAlert(
+                familyId = familyId,
+                parentUid = parentUid,
+                childName = childName,
+                latitude = fix?.latitude,
+                longitude = fix?.longitude,
+                label = fix?.label,
+            ).onSuccess {
+                _uiState.update { it.copy(isBusy = false, message = "SOS emergency alert sent to your parent.") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, error = err.localizedMessage ?: "Could not send SOS alert.") }
+            }
+        }
+    }
+
+    fun requestMoreTime(minutes: Long, reason: String) {
+        val familyId = _uiState.value.familyId ?: return
+        val parentUid = _uiState.value.parentUid ?: _uiState.value.device?.parentUid ?: return
+        val childName = _uiState.value.childName.ifBlank { displayName.ifBlank { "Child" } }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, error = null) }
+            repository.createTimeRequest(
+                familyId = familyId,
+                parentUid = parentUid,
+                childName = childName,
+                requestedMinutes = minutes,
+                reason = reason,
+            ).onSuccess {
+                _uiState.update { it.copy(isBusy = false, message = "Sent +${minutes}m request to your parent.") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, error = err.localizedMessage ?: "Could not send request.") }
+            }
+        }
+    }
+
+    fun respondToScreenRequest(requestId: String, accepted: Boolean, note: String) {
+        val familyId = _uiState.value.familyId ?: return
+        viewModelScope.launch {
+            repository.respondToScreenRequest(familyId, currentUserId, requestId, accepted, note)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            message = if (accepted) "Screen-view consent granted for this session."
+                            else "Declined screen-view request.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.localizedMessage ?: "Could not respond.") }
+                }
+        }
+    }
+
     fun unpairSelf() {
         val familyId = _uiState.value.familyId ?: return
         viewModelScope.launch {
@@ -610,6 +745,7 @@ class ChildViewModel(
             repository.unpairChild(familyId, currentUserId)
             dao.clearPolicy(currentUserId)
             prefs.clearPairing()
+            SupervisionSyncWorker.cancel(appContext)
             SupervisionService.stop(appContext)
             _uiState.update {
                 it.copy(

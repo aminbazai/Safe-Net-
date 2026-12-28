@@ -22,17 +22,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,8 +51,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.PairingStatus
 import com.example.device.QrCodeUtils
+import com.example.ui.components.ParentPinDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.SafeNestStrings
 import com.example.ui.theme.StatusSafe
 import com.example.ui.theme.StatusSafeContainer
 import com.example.ui.theme.StatusWarning
@@ -224,7 +231,15 @@ private data class RoadmapStep(
 )
 
 @Composable
-fun ParentRoadmapTab() {
+fun ParentRoadmapTab(
+    strings: SafeNestStrings = AppStrings.english,
+    languageCode: String = "en",
+    hasParentPin: Boolean = false,
+    onLanguageChange: (String) -> Unit = {},
+    onSetPin: (String?) -> Unit = {},
+) {
+    var showPinDialog by remember { mutableStateOf(false) }
+
     val steps = remember {
         listOf(
             RoadmapStep(
@@ -234,40 +249,46 @@ fun ParentRoadmapTab() {
                 "Google Sign-In via Credential Manager, single-use expiring QR codes, atomic Firestore redemption, and encrypted local offline cache (Room + Android Keystore AES-256-GCM).",
             ),
             RoadmapStep(
-                "Phase 1: Lock, Daily Limits & Bedtime",
+                "Phase 1: Lock, Limits, Bedtime & School Mode",
                 "Active now",
                 true,
-                "Parent pause/lock, Device Admin lockNow(), daily screen-time budget, bedtime schedule enforced offline, and permanent visible supervision notification.",
+                "Parent pause/lock, Device Admin lockNow(), daily screen-time budget, bedtime & School Mode schedules enforced offline, and permanent visible supervision notification.",
             ),
             RoadmapStep(
-                "Phase 1: Location, Safe Zones & 30-Day Cleanup",
+                "Phase 1: Location, Safe Zones, Maps & 30-Day Cleanup",
                 "Active now",
                 true,
-                "Real GPS check-ins via FusedLocationProviderClient, geofence enter/exit alerts, offline queue sync, and automatic 30-day history pruning.",
+                "Real GPS check-ins, Google Maps deep-link button, geofence enter/exit alerts, offline queue sync, SOS emergency button, and automatic 30-day history pruning.",
             ),
             RoadmapStep(
-                "Phase 2: UsageStatsManager & App Blocking",
+                "Phase 2: UsageStats, Per-App Limits & Auto-Sync",
                 "Active now",
                 true,
-                "Grant Usage Access on the child phone to sync installed apps and daily screen-time minutes. Toggle Block/Allow per app on the Apps tab (suspends apps automatically when Device Owner is provisioned).",
+                "Grant Usage Access to sync installed apps, 7-day weekly bar chart, per-app daily limits (15m/30m/60m/120m), WorkManager 15-min background sync, and block/allow switches.",
             ),
             RoadmapStep(
                 "Phase 3: Device Owner & Password Reset",
                 "Active (needs ADB owner)",
                 true,
-                "Built with DevicePolicyManager.resetPasswordWithToken (API 26+) and Android Keystore AES-256-GCM token escrow. Provision on a factory-reset child phone without accounts: adb shell dpm set-device-owner com.aistudio.safenest.kqvmtz/com.example.device.SafeNestDeviceAdminReceiver",
+                "Built with DevicePolicyManager.resetPasswordWithToken (API 26+) and Android Keystore AES-256-GCM token escrow. Provision on a factory-reset child phone: adb shell dpm set-device-owner com.aistudio.safenest.kqvmtz/com.example.device.SafeNestDeviceAdminReceiver",
             ),
             RoadmapStep(
-                "Phase 4: Push Alerts (FCM) & 2-Step Verification",
+                "Phase 4: Push Alerts (FCM) & Google 2FA",
                 "Manual console setup",
                 false,
-                "Enable Firebase Cloud Messaging in Firebase Console to wake locked child phones instantly and add Cloud Functions for high-priority pushes. Turn on 2-Step Verification on your parent Google Account (or Firebase Identity Platform MFA).",
+                "Enable Firebase Cloud Messaging (FCM) + Cloud Functions in Firebase Console to wake locked child phones instantly. Enable 2-Step Verification on your parent Google Account.",
             ),
             RoadmapStep(
-                "Phase 5: Live Screen View (MediaProjection + WebRTC)",
-                "Next feature step",
+                "Phase 5: Live Screen View (Consent + WebRTC)",
+                "Consent ready · needs TURN",
                 false,
-                "Requires an explicit child consent prompt before every session, Firestore SDP/ICE signaling, and your STUN/TURN server (e.g. coturn) credentials in Secrets.",
+                "Explicit per-session child Accept/Decline handshake and real MediaProjection capture prompt are built. Actual remote video streaming requires adding your STUN/TURN server (e.g. coturn) credentials.",
+            ),
+            RoadmapStep(
+                "Release Signing & Stable SHA-1 Keystore",
+                "Manual secret setup",
+                false,
+                "Add DEBUG_KEYSTORE_BASE64 (or a release keystore) in GitHub Secrets so future APK builds keep the same SHA-1 for Google Sign-In without re-registering fingerprints in Firebase.",
             ),
         )
     }
@@ -280,9 +301,115 @@ fun ParentRoadmapTab() {
             .widthIn(max = 680.dp),
     ) {
         item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(16.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Translate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Column {
+                            Text(strings.languageTitle, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = strings.languageSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FilterChip(
+                            selected = languageCode == "en",
+                            onClick = { onLanguageChange("en") },
+                            label = { Text("English") },
+                            modifier = Modifier.testTag("lang_chip_en"),
+                        )
+                        FilterChip(
+                            selected = languageCode == "ur",
+                            onClick = { onLanguageChange("ur") },
+                            label = { Text("اردو (Urdu)") },
+                            modifier = Modifier.testTag("lang_chip_ur"),
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(16.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = if (hasParentPin) StatusSafe else StatusWarning,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.parentPinTitle, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = strings.parentPinSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        StatusPill(
+                            label = if (hasParentPin) "On" else "Off",
+                            containerColor = if (hasParentPin) StatusSafeContainer else StatusWarningContainer,
+                            contentColor = if (hasParentPin) StatusSafe else StatusWarning,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { showPinDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("parent_set_pin_button"),
+                        ) {
+                            Text(if (hasParentPin) strings.changePin else strings.setPin)
+                        }
+                        if (hasParentPin) {
+                            TextButton(
+                                onClick = { onSetPin(null) },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("parent_remove_pin_button"),
+                            ) {
+                                Text(strings.removePin, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
             SectionHeader(
                 title = "Setup & Feature Roadmap",
-                subtitle = "Start with pairing, lock & location — add advanced controls step by step",
+                subtitle = "Real status of every SafeNest capability and manual console steps",
             )
         }
         items(steps) { step ->
@@ -340,5 +467,19 @@ fun ParentRoadmapTab() {
                 }
             }
         }
+    }
+
+    if (showPinDialog) {
+        ParentPinDialog(
+            title = if (hasParentPin) strings.changePin else strings.setPin,
+            prompt = strings.createPinPrompt,
+            confirmLabel = strings.confirm,
+            cancelLabel = strings.cancel,
+            onDismiss = { showPinDialog = false },
+            onSubmit = { pin ->
+                showPinDialog = false
+                onSetPin(pin)
+            },
+        )
     }
 }

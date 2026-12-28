@@ -51,7 +51,10 @@ enum class AlertType {
     UNPAIRED,
     LIMIT_REACHED,
     APP_BLOCKED,
-    PASSWORD_RESET;
+    PASSWORD_RESET,
+    SOS,
+    TIME_REQUEST,
+    SCREEN_SHARE;
 
     companion object {
         fun safeParse(raw: String?): AlertType =
@@ -116,6 +119,11 @@ data class ChildDevice(
     val bedtimeStartMinute: Long = 30L,
     val bedtimeEndHour: Long = 7L,
     val bedtimeEndMinute: Long = 0L,
+    val schoolModeEnabled: Boolean = false,
+    val schoolStartHour: Long = 8L,
+    val schoolStartMinute: Long = 0L,
+    val schoolEndHour: Long = 14L,
+    val schoolEndMinute: Long = 0L,
     val deviceAdminActive: Boolean = false,
     val supervisionVisible: Boolean = true,
     val locationSharingEnabled: Boolean = true,
@@ -139,6 +147,15 @@ data class ChildDevice(
             endMinute = bedtimeEndMinute.toInt(),
         )
 
+    val isInSchoolModeWindow: Boolean
+        get() = BedtimeHelper.isNowInBedtime(
+            enabled = schoolModeEnabled,
+            startHour = schoolStartHour.toInt(),
+            startMinute = schoolStartMinute.toInt(),
+            endHour = schoolEndHour.toInt(),
+            endMinute = schoolEndMinute.toInt(),
+        )
+
     val isDailyLimitReached: Boolean
         get() = dailyLimitMinutes > 0L && usedTodayMinutes >= dailyLimitMinutes
 
@@ -146,6 +163,7 @@ data class ChildDevice(
         get() = when {
             locked -> lockReason.ifBlank { "Paused by parent" }
             isInBedtimeWindow -> "Bedtime schedule (${BedtimeHelper.formatWindow(bedtimeStartHour.toInt(), bedtimeStartMinute.toInt(), bedtimeEndHour.toInt(), bedtimeEndMinute.toInt())})"
+            isInSchoolModeWindow -> "School Mode (${BedtimeHelper.formatWindow(schoolStartHour.toInt(), schoolStartMinute.toInt(), schoolEndHour.toInt(), schoolEndMinute.toInt())})"
             isDailyLimitReached -> "Daily screen-time limit reached ($dailyLimitMinutes min)"
             else -> null
         }
@@ -212,8 +230,12 @@ data class AppRule(
     val appLabel: String = "",
     val usageMinutesToday: Long = 0L,
     val blocked: Boolean = false,
+    val dailyLimitMinutes: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    val isLimitReached: Boolean
+        get() = dailyLimitMinutes > 0L && usageMinutesToday >= dailyLimitMinutes
+
     companion object {
         fun toSafeDocId(packageName: String): String =
             packageName.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
@@ -233,6 +255,35 @@ data class SecurityAction(
     val resultNote: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class TimeRequest(
+    @DocumentId val id: String = "",
+    val parentUid: String = "",
+    val childUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    val requestedMinutes: Long = 15L,
+    val reason: String = "",
+    val status: String = "PENDING",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val expiresAtMillis: Long = 0L,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ScreenViewRequest(
+    @DocumentId val id: String = "",
+    val parentUid: String = "",
+    val childUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    val status: String = "PENDING",
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val expiresAtMillis: Long = 0L,
 )
 
 object BedtimeHelper {

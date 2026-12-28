@@ -10,7 +10,9 @@ import com.example.data.model.LocationPoint
 import com.example.data.model.PairingCode
 import com.example.data.model.SafeZone
 import com.example.data.model.SafetyAlert
+import com.example.data.model.ScreenViewRequest
 import com.example.data.model.SecurityAction
+import com.example.data.model.TimeRequest
 import com.example.data.remote.SafeNestRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -34,6 +36,8 @@ data class ParentUiState(
     val alerts: List<SafetyAlert> = emptyList(),
     val appRules: List<AppRule> = emptyList(),
     val securityActions: List<SecurityAction> = emptyList(),
+    val timeRequests: List<TimeRequest> = emptyList(),
+    val screenRequests: List<ScreenViewRequest> = emptyList(),
     val isBusy: Boolean = false,
     val message: String? = null,
     val error: String? = null,
@@ -172,6 +176,22 @@ class ParentViewModel(
                     }
                     .collect { actions -> _uiState.update { it.copy(securityActions = actions) } }
             }
+            launch {
+                repository.observeTimeRequests(familyId, childUid, currentUserId)
+                    .catch { e ->
+                        if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
+                        Log.w("ParentVM", "timeRequests error", e)
+                    }
+                    .collect { reqs -> _uiState.update { it.copy(timeRequests = reqs) } }
+            }
+            launch {
+                repository.observeScreenRequests(familyId, childUid, currentUserId)
+                    .catch { e ->
+                        if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
+                        Log.w("ParentVM", "screenRequests error", e)
+                    }
+                    .collect { reqs -> _uiState.update { it.copy(screenRequests = reqs) } }
+            }
         }
     }
 
@@ -239,6 +259,11 @@ class ParentViewModel(
         bedtimeEndHour: Int,
         bedtimeEndMinute: Int,
         locationSharingEnabled: Boolean,
+        schoolModeEnabled: Boolean = child.schoolModeEnabled,
+        schoolStartHour: Int = child.schoolStartHour.toInt(),
+        schoolStartMinute: Int = child.schoolStartMinute.toInt(),
+        schoolEndHour: Int = child.schoolEndHour.toInt(),
+        schoolEndMinute: Int = child.schoolEndMinute.toInt(),
     ) {
         val familyId = _uiState.value.family?.id ?: return
         viewModelScope.launch {
@@ -253,6 +278,11 @@ class ParentViewModel(
                 bedtimeEndHour = bedtimeEndHour,
                 bedtimeEndMinute = bedtimeEndMinute,
                 locationSharingEnabled = locationSharingEnabled,
+                schoolModeEnabled = schoolModeEnabled,
+                schoolStartHour = schoolStartHour,
+                schoolStartMinute = schoolStartMinute,
+                schoolEndHour = schoolEndHour,
+                schoolEndMinute = schoolEndMinute,
             ).onSuccess {
                 _uiState.update { it.copy(isBusy = false, message = "Schedule & limits synced to ${child.childName}.") }
             }.onFailure { err ->
@@ -383,6 +413,68 @@ class ParentViewModel(
                 .onFailure { err ->
                     _uiState.update { it.copy(isBusy = false, error = err.localizedMessage ?: "Could not queue reset.") }
                 }
+        }
+    }
+
+    fun setAppDailyLimit(child: ChildDevice, rule: AppRule, minutes: Long) {
+        val familyId = _uiState.value.family?.id ?: return
+        viewModelScope.launch {
+            repository.setAppDailyLimit(familyId, child, rule, minutes)
+                .onSuccess {
+                    val label = if (minutes == 0L) "No daily limit" else "${minutes}m/day"
+                    _uiState.update { it.copy(message = "${rule.appLabel}: $label.") }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(error = err.localizedMessage ?: "Could not set app limit.") }
+                }
+        }
+    }
+
+    fun respondToTimeRequest(child: ChildDevice, request: TimeRequest, approved: Boolean) {
+        val familyId = _uiState.value.family?.id ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, error = null) }
+            repository.respondToTimeRequest(familyId, child, request, approved)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            message = if (approved) "Approved +${request.requestedMinutes}m for ${child.childName}."
+                            else "Denied extra time request.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isBusy = false, error = err.localizedMessage ?: "Could not respond.") }
+                }
+        }
+    }
+
+    fun requestScreenView(child: ChildDevice) {
+        val familyId = _uiState.value.family?.id ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, error = null) }
+            repository.requestScreenView(familyId, child)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            message = "Sent screen-view request to ${child.childName}. Waiting for explicit consent.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isBusy = false, error = err.localizedMessage ?: "Could not send request.") }
+                }
+        }
+    }
+
+    fun endScreenView(child: ChildDevice, requestId: String) {
+        val familyId = _uiState.value.family?.id ?: return
+        viewModelScope.launch {
+            repository.endScreenView(familyId, child.childUid, requestId, "Ended by parent")
+                .onSuccess { _uiState.update { it.copy(message = "Screen-view session ended.") } }
+                .onFailure { err -> _uiState.update { it.copy(error = err.localizedMessage) } }
         }
     }
 

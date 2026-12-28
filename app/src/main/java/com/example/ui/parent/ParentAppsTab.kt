@@ -51,6 +51,8 @@ import com.example.data.model.ChildDevice
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatRelativeTimestamp
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.SafeNestStrings
 import com.example.ui.theme.StatusLocked
 import com.example.ui.theme.StatusLockedContainer
 import com.example.ui.theme.StatusSafe
@@ -61,8 +63,10 @@ import com.example.ui.theme.StatusWarningContainer
 @Composable
 fun ParentAppsTab(
     state: ParentUiState,
+    strings: SafeNestStrings = AppStrings.english,
     onSelectChild: (String) -> Unit,
     onToggleAppBlocked: (ChildDevice, AppRule, Boolean) -> Unit,
+    onSetAppDailyLimit: (ChildDevice, AppRule, Long) -> Unit = { _, _, _ -> },
     onRequestPasswordReset: (ChildDevice, String) -> Unit,
 ) {
     val child = state.selectedChild
@@ -204,39 +208,72 @@ fun ParentAppsTab(
             }
         } else {
             items(state.appRules, key = { it.id.ifBlank { it.packageName } }) { rule ->
+                val isOverLimit = rule.isLimitReached
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (rule.blocked) StatusLockedContainer.copy(alpha = 0.55f)
+                        containerColor = if (rule.blocked || isOverLimit) StatusLockedContainer.copy(alpha = 0.45f)
                         else MaterialTheme.colorScheme.surface,
                     ),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (rule.blocked) Icons.Filled.Block else Icons.Filled.CheckCircle,
-                            contentDescription = if (rule.blocked) "Blocked" else "Allowed",
-                            tint = if (rule.blocked) StatusLocked else StatusSafe,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(rule.appLabel, style = MaterialTheme.typography.titleSmall)
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (rule.blocked || isOverLimit) Icons.Filled.Block else Icons.Filled.CheckCircle,
+                                contentDescription = if (rule.blocked) "Blocked" else "Allowed",
+                                tint = if (rule.blocked || isOverLimit) StatusLocked else StatusSafe,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(rule.appLabel, style = MaterialTheme.typography.titleSmall)
+                                    if (isOverLimit) {
+                                        StatusPill(
+                                            label = strings.limitReachedBadge,
+                                            containerColor = StatusLockedContainer,
+                                            contentColor = StatusLocked,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "${BedtimeHelper.formatDuration(rule.usageMinutesToday)} today · ${rule.packageName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = rule.blocked,
+                                onCheckedChange = { shouldBlock -> onToggleAppBlocked(child, rule, shouldBlock) },
+                                modifier = Modifier.testTag("app_block_switch_${AppRule.toSafeDocId(rule.packageName)}"),
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        ) {
                             Text(
-                                text = "${BedtimeHelper.formatDuration(rule.usageMinutesToday)} today · ${rule.packageName}",
+                                text = "${strings.perAppLimit}:",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            listOf(0L, 15L, 30L, 60L, 120L).forEach { limit ->
+                                val chipLabel = if (limit == 0L) strings.limitOff else "${limit}m"
+                                FilterChip(
+                                    selected = rule.dailyLimitMinutes == limit,
+                                    onClick = { onSetAppDailyLimit(child, rule, limit) },
+                                    label = { Text(chipLabel) },
+                                    modifier = Modifier.testTag("app_limit_chip_${AppRule.toSafeDocId(rule.packageName)}_$limit"),
+                                )
+                            }
                         }
-                        Switch(
-                            checked = rule.blocked,
-                            onCheckedChange = { shouldBlock -> onToggleAppBlocked(child, rule, shouldBlock) },
-                            modifier = Modifier.testTag("app_block_switch_${AppRule.toSafeDocId(rule.packageName)}"),
-                        )
                     }
                 }
             }

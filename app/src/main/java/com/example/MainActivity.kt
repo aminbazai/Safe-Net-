@@ -57,6 +57,8 @@ import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutSafely
 import com.example.ui.child.ChildHomeScreen
 import com.example.ui.child.ChildViewModel
+import com.example.ui.components.ParentPinDialog
+import com.example.ui.i18n.AppStrings
 import com.example.ui.onboarding.RoleSelectionScreen
 import com.example.ui.parent.ParentHomeScreen
 import com.example.ui.parent.ParentViewModel
@@ -190,6 +192,8 @@ private fun AuthenticatedHost(
     var isSavingRole by remember { mutableStateOf(false) }
     var roleError by remember { mutableStateOf<String?>(null) }
     var forceRolePicker by remember { mutableStateOf(false) }
+    var showPinGate by remember { mutableStateOf(false) }
+    var pinGateError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(userId) {
         repository.observeUserProfile(userId)
@@ -280,6 +284,10 @@ private fun AuthenticatedHost(
             )
             ParentHomeScreen(
                 viewModel = parentVm,
+                languageCode = localSession?.languageCode ?: "en",
+                hasParentPin = localSession?.hasParentPin ?: false,
+                onLanguageChange = { code -> scope.launch { prefs.setLanguageCode(code) } },
+                onSetPin = { pin -> scope.launch { prefs.setParentPin(pin) } },
                 onSwitchRole = { forceRolePicker = true },
                 onSignOut = doSignOut,
             )
@@ -309,9 +317,44 @@ private fun AuthenticatedHost(
             )
             ChildHomeScreen(
                 viewModel = childVm,
-                onSwitchRole = { forceRolePicker = true },
+                languageCode = localSession?.languageCode ?: "en",
+                onSwitchRole = {
+                    if (localSession?.hasParentPin == true) {
+                        pinGateError = null
+                        showPinGate = true
+                    } else {
+                        forceRolePicker = true
+                    }
+                },
                 onSignOut = doSignOut,
             )
         }
+    }
+
+    if (showPinGate) {
+        val strings = AppStrings.forCode(localSession?.languageCode ?: "en")
+        ParentPinDialog(
+            title = strings.parentPinTitle,
+            prompt = strings.enterPinPrompt,
+            confirmLabel = strings.confirm,
+            cancelLabel = strings.cancel,
+            errorText = pinGateError,
+            onDismiss = {
+                showPinGate = false
+                pinGateError = null
+            },
+            onSubmit = { entered ->
+                scope.launch {
+                    val ok = prefs.verifyParentPin(entered)
+                    if (ok) {
+                        showPinGate = false
+                        pinGateError = null
+                        forceRolePicker = true
+                    } else {
+                        pinGateError = strings.wrongPinError
+                    }
+                }
+            },
+        )
     }
 }

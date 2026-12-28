@@ -31,6 +31,11 @@ data class OfflinePolicyEntity(
     val bedtimeStartMinute: Int,
     val bedtimeEndHour: Int,
     val bedtimeEndMinute: Int,
+    val schoolModeEnabled: Boolean = false,
+    val schoolStartHour: Int = 8,
+    val schoolStartMinute: Int = 0,
+    val schoolEndHour: Int = 14,
+    val schoolEndMinute: Int = 0,
     val locationSharingEnabled: Boolean,
     val lastSyncedAtMillis: Long,
 )
@@ -52,6 +57,18 @@ data class PendingLocationEntity(
     val source: String,
     val recordedAtMillis: Long,
     val expiresAtMillis: Long,
+)
+
+/**
+ * Rolling daily screen-time summary used for the 7-day bar chart.
+ * Keyed by childUid + yyyy-MM-dd dateKey and purged after 30 days.
+ */
+@Entity(tableName = "daily_usage", primaryKeys = ["childUid", "dateKey"])
+data class DailyUsageEntity(
+    val childUid: String,
+    val dateKey: String,
+    val usedMinutes: Long,
+    val updatedAtMillis: Long,
 )
 
 @Dao
@@ -82,11 +99,20 @@ interface SupervisionDao {
 
     @Query("DELETE FROM pending_locations WHERE expiresAtMillis < :nowMillis")
     suspend fun purgeExpiredPendingLocations(nowMillis: Long)
+
+    @Query("SELECT * FROM daily_usage WHERE childUid = :childUid ORDER BY dateKey DESC LIMIT 7")
+    fun observeWeeklyUsage(childUid: String): Flow<List<DailyUsageEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyUsage(entry: DailyUsageEntity)
+
+    @Query("DELETE FROM daily_usage WHERE updatedAtMillis < :cutoffMillis")
+    suspend fun purgeExpiredDailyUsage(cutoffMillis: Long)
 }
 
 @Database(
-    entities = [OfflinePolicyEntity::class, PendingLocationEntity::class],
-    version = 1,
+    entities = [OfflinePolicyEntity::class, PendingLocationEntity::class, DailyUsageEntity::class],
+    version = 2,
     exportSchema = false,
 )
 abstract class SafeNestDatabase : RoomDatabase() {

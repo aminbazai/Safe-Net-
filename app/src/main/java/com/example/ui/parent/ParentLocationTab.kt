@@ -49,17 +49,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.GeoHelper
 import com.example.data.model.SafeZone
 import com.example.data.model.SafetyAlert
+import com.example.ui.components.OpenInMapsButton
 import com.example.ui.components.SafeZoneRadarMap
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatClock
 import com.example.ui.components.formatRelativeTimestamp
+import com.example.ui.components.openInGoogleMaps
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.SafeNestStrings
 import com.example.ui.theme.StatusSafe
 import com.example.ui.theme.StatusSafeContainer
 import com.example.ui.theme.StatusWarning
@@ -69,6 +74,7 @@ import kotlin.math.roundToInt
 @Composable
 fun ParentLocationTab(
     state: ParentUiState,
+    strings: SafeNestStrings = AppStrings.english,
     onSelectChild: (String) -> Unit,
     onAddSafeZone: (String, Double, Double, Double, Boolean, Boolean) -> Unit,
     onToggleZone: (SafeZone, Boolean) -> Unit,
@@ -76,6 +82,7 @@ fun ParentLocationTab(
     onAcknowledgeAlert: (SafetyAlert) -> Unit,
     onPurgeExpired: () -> Unit,
 ) {
+    val context = LocalContext.current
     var showAddZoneDialog by remember { mutableStateOf(false) }
     val child = state.selectedChild
 
@@ -127,6 +134,22 @@ fun ParentLocationTab(
                 zones = state.safeZones,
                 history = state.locationHistory,
             )
+            if (child.lastLatitude != null && child.lastLongitude != null) {
+                Spacer(Modifier.height(10.dp))
+                OpenInMapsButton(
+                    onClick = {
+                        openInGoogleMaps(
+                            context = context,
+                            latitude = child.lastLatitude,
+                            longitude = child.lastLongitude,
+                            label = child.lastLocationLabel ?: "${child.childName}'s Phone",
+                        )
+                    },
+                    label = strings.openInMaps,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "location_open_in_maps_button",
+                )
+            }
         }
 
         item {
@@ -302,6 +325,19 @@ fun ParentLocationTab(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                TextButton(
+                    onClick = {
+                        openInGoogleMaps(
+                            context = context,
+                            latitude = pt.latitude,
+                            longitude = pt.longitude,
+                            label = pt.label.ifBlank { "Check-in" },
+                        )
+                    },
+                    modifier = Modifier.testTag("history_map_btn_${pt.id}"),
+                ) {
+                    Text("Map")
                 }
                 Text(
                     text = formatClock(pt.recordedAt),

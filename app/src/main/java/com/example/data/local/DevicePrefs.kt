@@ -7,7 +7,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.UserRole
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -22,6 +25,8 @@ data class LocalSessionPrefs(
     val usageDateKey: String = "",
     val usedTodayMinutes: Long = 0L,
     val lastSyncedAtMillis: Long = 0L,
+    val hasParentPin: Boolean = false,
+    val languageCode: String = "en",
 )
 
 class DevicePrefs(private val context: Context) {
@@ -32,10 +37,14 @@ class DevicePrefs(private val context: Context) {
     private val keyUsageDate = stringPreferencesKey("usage_date")
     private val keyUsedMinutes = longPreferencesKey("used_today_minutes")
     private val keyLastSync = longPreferencesKey("last_sync_millis")
+    private val keyParentPinHash = stringPreferencesKey("parent_pin_hash")
+    private val keyParentPinSalt = stringPreferencesKey("parent_pin_salt")
+    private val keyLanguageCode = stringPreferencesKey("language_code")
 
     val sessionFlow: Flow<LocalSessionPrefs> = context.safeNestDataStore.data.map { prefs ->
         val today = currentDateKey()
         val storedDate = prefs[keyUsageDate].orEmpty()
+        val pinHash = prefs[keyParentPinHash].orEmpty()
         LocalSessionPrefs(
             role = UserRole.safeParse(prefs[keyRole]),
             familyId = prefs[keyFamilyId]?.takeIf { it.isNotBlank() },
@@ -44,6 +53,8 @@ class DevicePrefs(private val context: Context) {
             usageDateKey = today,
             usedTodayMinutes = if (storedDate == today) (prefs[keyUsedMinutes] ?: 0L) else 0L,
             lastSyncedAtMillis = prefs[keyLastSync] ?: 0L,
+            hasParentPin = pinHash.isNotBlank(),
+            languageCode = if (prefs[keyLanguageCode] == "ur") "ur" else "en",
         )
     }
 
@@ -80,8 +91,48 @@ class DevicePrefs(private val context: Context) {
         context.safeNestDataStore.edit { it[keyLastSync] = millis }
     }
 
+    suspend fun setParentPin(pin: String?) {
+        context.safeNestDataStore.edit { prefs ->
+            val clean = pin?.trim().orEmpty()
+            if (clean.isEmpty()) {
+                prefs.remove(keyParentPinHash)
+                prefs.remove(keyParentPinSalt)
+            } else {
+                val saltBytes = ByteArray(16)
+                SecureRandom().nextBytes(saltBytes)
+                val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
+                prefs[keyParentPinSalt] = saltHex
+                prefs[keyParentPinHash] = hashPin(clean, saltHex)
+            }
+        }
+    }
+
+    suspend fun verifyParentPin(pin: String): Boolean {
+        val prefs = context.safeNestDataStore.data.first()
+        val storedHash = prefs[keyParentPinHash].orEmpty()
+        val storedSalt = prefs[keyParentPinSalt].orEmpty()
+        if (storedHash.isBlank() || storedSalt.isBlank()) return true
+        val candidate = hashPin(pin.trim(), storedSalt)
+        return MessageDigest.isEqual(storedHash.toByteArray(), candidate.toByteArray())
+    }
+
+    suspend fun setLanguageCode(code: String) {
+        val normalized = if (code == "ur") "ur" else "en"
+        context.safeNestDataStore.edit { it[keyLanguageCode] = normalized }
+    }
+
     suspend fun clearAll() {
-        context.safeNestDataStore.edit { it.clear() }
+        context.safeNestDataStore.edit { prefs ->
+            val lang = prefs[keyLanguageCode]
+            prefs.clear()
+            if (lang != null) prefs[keyLanguageCode] = lang
+        }
+    }
+
+    private fun hashPin(pin: String, salt: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val bytes = digest.digest("$salt:$pin".toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 
     private fun currentDateKey(): String =

@@ -1,12 +1,17 @@
 package com.example.ui.child
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,10 +42,14 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
@@ -50,6 +59,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -96,6 +106,8 @@ import com.example.device.DevicePolicyHelper
 import com.example.device.QrScannerCameraPreview
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.SafeNestStrings
 import com.example.ui.theme.StatusLocked
 import com.example.ui.theme.StatusLockedContainer
 import com.example.ui.theme.StatusSafe
@@ -112,14 +124,39 @@ private enum class ChildTab(val label: String) {
 @Composable
 fun ChildHomeScreen(
     viewModel: ChildViewModel,
+    languageCode: String = "en",
     onSwitchRole: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val strings = remember(languageCode) { AppStrings.forCode(languageCode) }
     val snackbarHostState = remember { SnackbarHostState() }
     var activeTab by remember { mutableStateOf(ChildTab.STATUS) }
+    var pendingScreenReqId by remember { mutableStateOf<String?>(null) }
+
+    val screenCaptureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val reqId = pendingScreenReqId
+        pendingScreenReqId = null
+        if (reqId != null) {
+            if (result.resultCode == Activity.RESULT_OK) {
+                viewModel.respondToScreenRequest(
+                    reqId,
+                    accepted = true,
+                    note = "Consent granted (MediaProjection approved). TURN server required for live stream.",
+                )
+            } else {
+                viewModel.respondToScreenRequest(
+                    reqId,
+                    accepted = false,
+                    note = "System screen-capture prompt cancelled by child.",
+                )
+            }
+        }
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -252,6 +289,12 @@ fun ChildHomeScreen(
 
                 else -> ChildStatusTab(
                     state = state,
+                    strings = strings,
+                    onRequestNotif = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
                     onEnableAdmin = {
                         context.startActivity(DevicePolicyHelper.buildEnableAdminIntent(context))
                     },
@@ -275,11 +318,66 @@ fun ChildHomeScreen(
                             context.startActivity(AppUsageHelper.buildUsageAccessSettingsIntent())
                         }
                     },
+                    onSendSos = viewModel::sendSosNow,
+                    onRequestMoreTime = viewModel::requestMoreTime,
                     onAddDemoUsage = { viewModel.logPracticeScreenTime(15L) },
                     onUnpair = viewModel::unpairSelf,
                 )
             }
         }
+    }
+
+    // Explicit per-session consent dialog for parent Live Screen View requests
+    val pendingScreenReq = state.screenRequests.firstOrNull { it.status == "PENDING" }
+    if (pendingScreenReq != null && pendingScreenReqId == null) {
+        AlertDialog(
+            onDismissRequest = {},
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.ScreenShare,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = { Text(strings.screenShareConsentTitle) },
+            text = { Text(strings.screenShareConsentBody) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingScreenReqId = pendingScreenReq.id
+                        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                        val intent = mpm?.createScreenCaptureIntent()
+                        if (intent != null) {
+                            screenCaptureLauncher.launch(intent)
+                        } else {
+                            pendingScreenReqId = null
+                            viewModel.respondToScreenRequest(
+                                pendingScreenReq.id,
+                                accepted = false,
+                                note = "Screen capture service unavailable on this device.",
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("child_accept_screen_share_button"),
+                ) {
+                    Text(strings.accept)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.respondToScreenRequest(
+                            pendingScreenReq.id,
+                            accepted = false,
+                            note = "Declined by child.",
+                        )
+                    },
+                    modifier = Modifier.testTag("child_decline_screen_share_button"),
+                ) {
+                    Text(strings.decline)
+                }
+            },
+        )
     }
 }
 
@@ -432,17 +530,30 @@ private fun ChildPairingView(
 @Composable
 private fun ChildStatusTab(
     state: ChildUiState,
+    strings: SafeNestStrings,
+    onRequestNotif: () -> Unit,
     onEnableAdmin: () -> Unit,
     onCheckInLocation: () -> Unit,
     onSyncNow: () -> Unit,
     onSyncUsage: () -> Unit,
+    onSendSos: () -> Unit,
+    onRequestMoreTime: (Long, String) -> Unit,
     onAddDemoUsage: () -> Unit,
     onUnpair: () -> Unit,
 ) {
+    val context = LocalContext.current
     var showUnpairDialog by remember { mutableStateOf(false) }
+    var showSosConfirm by remember { mutableStateOf(false) }
+    var selectedReason by remember { mutableStateOf("Finishing homework") }
     val lockReason = state.effectiveLockReason
     val dailyLimit = state.device?.dailyLimitMinutes ?: state.offlinePolicy?.dailyLimitMinutes ?: 120L
     val usedToday = state.device?.usedTodayMinutes ?: state.offlinePolicy?.usedTodayMinutes ?: 0L
+    val notifGranted = remember(state.isPaired, state.deviceAdminActive, state.hasLocationPermission) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else true
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
@@ -597,6 +708,172 @@ private fun ChildStatusTab(
                     ) {
                         Text("+15m Test Screen-Time Counter")
                     }
+                    Text(
+                        text = strings.backgroundSyncActive,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // SOS Emergency Button Card
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = StatusLockedContainer.copy(alpha = 0.65f)),
+                border = BorderStroke(1.dp, StatusLocked),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(16.dp),
+                ) {
+                    Button(
+                        onClick = { showSosConfirm = true },
+                        enabled = !state.isBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusLocked),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("child_sos_button"),
+                    ) {
+                        Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.sosButton, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Ask for Extra Screen Time Card
+        item {
+            val latestTimeReq = state.timeRequests.firstOrNull()
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(18.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(strings.askMoreTimeTitle, style = MaterialTheme.typography.titleMedium)
+                        }
+                        if (latestTimeReq != null) {
+                            StatusPill(
+                                label = latestTimeReq.status,
+                                containerColor = when (latestTimeReq.status) {
+                                    "APPROVED" -> StatusSafeContainer
+                                    "PENDING" -> StatusWarningContainer
+                                    else -> StatusLockedContainer
+                                },
+                                contentColor = when (latestTimeReq.status) {
+                                    "APPROVED" -> StatusSafe
+                                    "PENDING" -> StatusWarning
+                                    else -> StatusLocked
+                                },
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        listOf("Finishing homework", "Calling family", "Study research", "Game break").forEach { reason ->
+                            FilterChip(
+                                selected = selectedReason == reason,
+                                onClick = { selectedReason = reason },
+                                label = { Text(reason) },
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { onRequestMoreTime(15L, selectedReason) },
+                            enabled = !state.isBusy && state.isOnline,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("child_ask_15m_button"),
+                        ) {
+                            Text(strings.askPlus15)
+                        }
+                        Button(
+                            onClick = { onRequestMoreTime(30L, selectedReason) },
+                            enabled = !state.isBusy && state.isOnline,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("child_ask_30m_button"),
+                        ) {
+                            Text(strings.askPlus30)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Guided Permission Setup Wizard Checklist
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(18.dp),
+                ) {
+                    SectionHeader(
+                        title = strings.setupWizardTitle,
+                        subtitle = "Complete these steps for reliable supervision",
+                    )
+                    PermissionCheckRow(
+                        label = "Notifications (visible banner)",
+                        granted = notifGranted,
+                        actionLabel = "Allow",
+                        onAction = onRequestNotif,
+                    )
+                    PermissionCheckRow(
+                        label = "Device Admin (parent screen lock)",
+                        granted = state.deviceAdminActive,
+                        actionLabel = "Enable",
+                        onAction = onEnableAdmin,
+                    )
+                    PermissionCheckRow(
+                        label = "Location (Safe Zones & SOS)",
+                        granted = state.hasLocationPermission,
+                        actionLabel = "Allow",
+                        onAction = onCheckInLocation,
+                    )
+                    PermissionCheckRow(
+                        label = "Usage Access (app usage & limits)",
+                        granted = state.hasUsageAccess,
+                        actionLabel = "Open",
+                        onAction = onSyncUsage,
+                    )
+                    PermissionCheckRow(
+                        label = "Device Owner (optional · reset & hard block)",
+                        granted = state.isDeviceOwner,
+                        actionLabel = "ADB info",
+                        onAction = null,
+                    )
                 }
             }
         }
@@ -658,6 +935,28 @@ private fun ChildStatusTab(
         }
     }
 
+    if (showSosConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSosConfirm = false },
+            icon = { Icon(Icons.Filled.Warning, contentDescription = null, tint = StatusLocked) },
+            title = { Text(strings.sosDialogTitle) },
+            text = { Text(strings.sosDialogBody) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSosConfirm = false
+                        onSendSos()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusLocked),
+                    modifier = Modifier.testTag("child_sos_confirm_button"),
+                ) { Text(strings.sosConfirmSend) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSosConfirm = false }) { Text(strings.cancel) }
+            },
+        )
+    }
+
     if (showUnpairDialog) {
         AlertDialog(
             onDismissRequest = { showUnpairDialog = false },
@@ -676,6 +975,50 @@ private fun ChildStatusTab(
                 TextButton(onClick = { showUnpairDialog = false }) { Text("Cancel") }
             },
         )
+    }
+}
+
+@Composable
+private fun PermissionCheckRow(
+    label: String,
+    granted: Boolean,
+    actionLabel: String,
+    onAction: (() -> Unit)?,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(
+            imageVector = if (granted) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+            contentDescription = if (granted) "Granted" else "Not granted",
+            tint = if (granted) StatusSafe else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        if (!granted && onAction != null) {
+            TextButton(onClick = onAction) {
+                Text(actionLabel)
+            }
+        } else if (granted) {
+            Text(
+                text = "Ready",
+                style = MaterialTheme.typography.labelSmall,
+                color = StatusSafe,
+                fontWeight = FontWeight.SemiBold,
+            )
+        } else {
+            Text(
+                text = "Optional",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

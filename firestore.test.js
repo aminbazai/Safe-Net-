@@ -603,3 +603,150 @@ test("Child can check missing own child doc while strangers are denied", async (
   );
 });
 
+test("School Mode, per-app daily limits, SOS/new alerts, timeRequests, and screenRequests enforce strict roles", async () => {
+  const parentDb = testEnv.authenticatedContext(PARENT_UID).firestore();
+  const childDb = testEnv.authenticatedContext(CHILD_UID).firestore();
+  const strangerDb = testEnv.authenticatedContext(STRANGER_UID).firestore();
+  const ts = nowMinus(5000);
+  const expires30d = Date.now() + 30 * 24 * 60 * 60 * 1000;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("families").doc(FAMILY_ID).set({
+      parentUid: PARENT_UID,
+      familyName: "Family",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await adminDb
+      .collection("families").doc(FAMILY_ID)
+      .collection("children").doc(CHILD_UID)
+      .set(makeChildPayload());
+    await adminDb
+      .collection("families").doc(FAMILY_ID)
+      .collection("children").doc(CHILD_UID)
+      .collection("appRules").doc("com_example_video")
+      .set({
+        parentUid: PARENT_UID,
+        childUid: CHILD_UID,
+        memberUids: [PARENT_UID, CHILD_UID],
+        packageName: "com.example.video",
+        appLabel: "Video App",
+        usageMinutesToday: 25,
+        blocked: false,
+        updatedAt: ts,
+      });
+  });
+
+  const childRefParent = parentDb
+    .collection("families").doc(FAMILY_ID)
+    .collection("children").doc(CHILD_UID);
+  const childRefChild = childDb
+    .collection("families").doc(FAMILY_ID)
+    .collection("children").doc(CHILD_UID);
+
+  // Parent can configure School Mode
+  await assertSucceeds(
+    childRefParent.update({
+      schoolModeEnabled: true,
+      schoolStartHour: 8,
+      schoolStartMinute: 0,
+      schoolEndHour: 13,
+      schoolEndMinute: 30,
+      updatedAt: nowMinus(500),
+    })
+  );
+
+  // Child cannot disable School Mode
+  await assertFails(
+    childRefChild.update({
+      schoolModeEnabled: false,
+      updatedAt: nowMinus(400),
+    })
+  );
+
+  // Parent can set per-app dailyLimitMinutes; child cannot
+  const ruleRefParent = childRefParent.collection("appRules").doc("com_example_video");
+  const ruleRefChild = childRefChild.collection("appRules").doc("com_example_video");
+  await assertSucceeds(
+    ruleRefParent.update({ dailyLimitMinutes: 45, updatedAt: nowMinus(400) })
+  );
+  await assertFails(
+    ruleRefChild.update({ dailyLimitMinutes: 120, updatedAt: nowMinus(300) })
+  );
+
+  // SOS, TIME_REQUEST, and SCREEN_SHARE alerts are accepted
+  for (const [id, type] of [["a_sos", "SOS"], ["a_time", "TIME_REQUEST"], ["a_screen", "SCREEN_SHARE"]]) {
+    await assertSucceeds(
+      childRefChild.collection("alerts").doc(id).set({
+        parentUid: PARENT_UID,
+        childUid: CHILD_UID,
+        memberUids: [PARENT_UID, CHILD_UID],
+        type,
+        title: `Test ${type}`,
+        message: `Triggered ${type} alert`,
+        acknowledged: false,
+        createdAt: nowMinus(300),
+        expiresAtMillis: expires30d,
+      })
+    );
+  }
+
+  // timeRequests: child creates PENDING, parent approves, child cannot self-approve, stranger denied
+  const reqRefChild = childRefChild.collection("timeRequests").doc("tr_1");
+  const reqRefParent = childRefParent.collection("timeRequests").doc("tr_1");
+  const reqRefStranger = strangerDb
+    .collection("families").doc(FAMILY_ID)
+    .collection("children").doc(CHILD_UID)
+    .collection("timeRequests").doc("tr_1");
+
+  await assertSucceeds(
+    reqRefChild.set({
+      parentUid: PARENT_UID,
+      childUid: CHILD_UID,
+      memberUids: [PARENT_UID, CHILD_UID],
+      requestedMinutes: 15,
+      reason: "Finishing homework",
+      status: "PENDING",
+      createdAt: nowMinus(400),
+      updatedAt: nowMinus(400),
+      expiresAtMillis: expires30d,
+    })
+  );
+  await assertFails(reqRefStranger.get());
+  await assertFails(reqRefChild.update({ status: "APPROVED", updatedAt: nowMinus(300) }));
+  await assertSucceeds(reqRefParent.update({ status: "APPROVED", updatedAt: nowMinus(200) }));
+  // Terminal time request cannot be modified again
+  await assertFails(reqRefParent.update({ status: "DENIED", updatedAt: nowMinus(100) }));
+
+  // screenRequests: parent creates PENDING, child accepts, parent cannot self-accept, either member ends
+  const srRefParent = childRefParent.collection("screenRequests").doc("sr_1");
+  const srRefChild = childRefChild.collection("screenRequests").doc("sr_1");
+  const srRefStranger = strangerDb
+    .collection("families").doc(FAMILY_ID)
+    .collection("children").doc(CHILD_UID)
+    .collection("screenRequests").doc("sr_1");
+
+  await assertSucceeds(
+    srRefParent.set({
+      parentUid: PARENT_UID,
+      childUid: CHILD_UID,
+      memberUids: [PARENT_UID, CHILD_UID],
+      status: "PENDING",
+      note: "Checking homework app",
+      createdAt: nowMinus(400),
+      updatedAt: nowMinus(400),
+      expiresAtMillis: expires30d,
+    })
+  );
+  await assertFails(srRefStranger.get());
+  await assertFails(srRefParent.update({ status: "ACCEPTED", updatedAt: nowMinus(300) }));
+  await assertSucceeds(
+    srRefChild.update({ status: "ACCEPTED", note: "Consent granted", updatedAt: nowMinus(200) })
+  );
+  await assertSucceeds(
+    srRefParent.update({ status: "ENDED", note: "Session ended", updatedAt: nowMinus(100) })
+  );
+});
+
+

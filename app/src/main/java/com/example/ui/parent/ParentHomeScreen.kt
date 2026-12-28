@@ -38,9 +38,12 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.outlined.Apps
@@ -88,15 +91,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.SafeNestDatabase
+import com.example.data.model.AlertType
 import com.example.data.model.BedtimeHelper
 import com.example.data.model.ChildDevice
+import com.example.data.model.SafetyAlert
+import com.example.data.model.ScreenViewRequest
+import com.example.data.model.TimeRequest
+import com.example.ui.components.OpenInMapsButton
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.WeeklyUsageBarChart
+import com.example.ui.components.buildLastSevenDaysBars
 import com.example.ui.components.formatRelativeTimestamp
+import com.example.ui.components.openInGoogleMaps
+import com.example.ui.i18n.AppStrings
+import com.example.ui.i18n.SafeNestStrings
 import com.example.ui.theme.StatusLocked
 import com.example.ui.theme.StatusLockedContainer
 import com.example.ui.theme.StatusSafe
@@ -122,10 +137,15 @@ enum class ParentTab(
 @Composable
 fun ParentHomeScreen(
     viewModel: ParentViewModel,
+    languageCode: String = "en",
+    hasParentPin: Boolean = false,
+    onLanguageChange: (String) -> Unit = {},
+    onSetPin: (String?) -> Unit = {},
     onSwitchRole: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val strings = remember(languageCode) { AppStrings.forCode(languageCode) }
     var activeTab by remember { mutableStateOf(ParentTab.OVERVIEW) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -180,16 +200,23 @@ fun ParentHomeScreen(
                     NavigationBar(windowInsets = WindowInsets.navigationBars) {
                         ParentTab.entries.forEach { tab ->
                             val selected = activeTab == tab
+                            val tabLabel = when (tab) {
+                                ParentTab.OVERVIEW -> strings.tabControls
+                                ParentTab.APPS -> strings.tabApps
+                                ParentTab.LOCATION -> strings.tabLocation
+                                ParentTab.PAIRING -> strings.tabPair
+                                ParentTab.SETUP -> strings.tabSetup
+                            }
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { activeTab = tab },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label,
+                                        contentDescription = tabLabel,
                                     )
                                 },
-                                label = { Text(tab.label) },
+                                label = { Text(tabLabel) },
                                 modifier = Modifier.testTag(tab.tag),
                             )
                         }
@@ -209,16 +236,23 @@ fun ParentHomeScreen(
                         Spacer(Modifier.height(12.dp))
                         ParentTab.entries.forEach { tab ->
                             val selected = activeTab == tab
+                            val tabLabel = when (tab) {
+                                ParentTab.OVERVIEW -> strings.tabControls
+                                ParentTab.APPS -> strings.tabApps
+                                ParentTab.LOCATION -> strings.tabLocation
+                                ParentTab.PAIRING -> strings.tabPair
+                                ParentTab.SETUP -> strings.tabSetup
+                            }
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { activeTab = tab },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label,
+                                        contentDescription = tabLabel,
                                     )
                                 },
-                                label = { Text(tab.label) },
+                                label = { Text(tabLabel) },
                                 modifier = Modifier.testTag(tab.tag),
                             )
                         }
@@ -244,22 +278,30 @@ fun ParentHomeScreen(
 
                         activeTab == ParentTab.OVERVIEW -> ParentOverviewTab(
                             state = state,
+                            strings = strings,
                             onSelectChild = viewModel::selectChild,
                             onToggleLock = viewModel::toggleLock,
                             onSaveSchedule = viewModel::saveSchedule,
+                            onAcknowledgeAlert = viewModel::acknowledgeAlert,
+                            onRespondTimeRequest = viewModel::respondToTimeRequest,
+                            onRequestScreenView = viewModel::requestScreenView,
+                            onEndScreenView = viewModel::endScreenView,
                             onGoToPairing = { activeTab = ParentTab.PAIRING },
                             onUnpair = viewModel::unpairSelectedChild,
                         )
 
                         activeTab == ParentTab.APPS -> ParentAppsTab(
                             state = state,
+                            strings = strings,
                             onSelectChild = viewModel::selectChild,
                             onToggleAppBlocked = viewModel::toggleAppBlocked,
+                            onSetAppDailyLimit = viewModel::setAppDailyLimit,
                             onRequestPasswordReset = viewModel::requestPasswordReset,
                         )
 
                         activeTab == ParentTab.LOCATION -> ParentLocationTab(
                             state = state,
+                            strings = strings,
                             onSelectChild = viewModel::selectChild,
                             onAddSafeZone = viewModel::addSafeZone,
                             onToggleZone = viewModel::toggleZoneActive,
@@ -274,7 +316,13 @@ fun ParentHomeScreen(
                             onCancelCode = viewModel::cancelPairingCode,
                         )
 
-                        activeTab == ParentTab.SETUP -> ParentRoadmapTab()
+                        activeTab == ParentTab.SETUP -> ParentRoadmapTab(
+                            strings = strings,
+                            languageCode = languageCode,
+                            hasParentPin = hasParentPin,
+                            onLanguageChange = onLanguageChange,
+                            onSetPin = onSetPin,
+                        )
                     }
                 }
             }
@@ -285,15 +333,27 @@ fun ParentHomeScreen(
 @Composable
 private fun ParentOverviewTab(
     state: ParentUiState,
+    strings: SafeNestStrings,
     onSelectChild: (String) -> Unit,
     onToggleLock: (ChildDevice, Boolean, String) -> Unit,
-    onSaveSchedule: (ChildDevice, Long, Boolean, Int, Int, Int, Int, Boolean) -> Unit,
+    onSaveSchedule: (ChildDevice, Long, Boolean, Int, Int, Int, Int, Boolean, Boolean, Int, Int, Int, Int) -> Unit,
+    onAcknowledgeAlert: (SafetyAlert) -> Unit,
+    onRespondTimeRequest: (ChildDevice, TimeRequest, Boolean) -> Unit,
+    onRequestScreenView: (ChildDevice) -> Unit,
+    onEndScreenView: (ChildDevice, String) -> Unit,
     onGoToPairing: () -> Unit,
     onUnpair: (ChildDevice) -> Unit,
 ) {
+    val context = LocalContext.current
     var showLockDialog by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showUnpairDialog by remember { mutableStateOf(false) }
+
+    val activeChildUid = state.selectedChild?.childUid.orEmpty()
+    val dao = remember(context) { SafeNestDatabase.getInstance(context).supervisionDao() }
+    val weeklyEntities by remember(activeChildUid) {
+        dao.observeWeeklyUsage(activeChildUid)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
@@ -326,6 +386,145 @@ private fun ParentOverviewTab(
 
             val child = state.selectedChild
             if (child != null) {
+                // Urgent SOS Emergency Banner
+                val activeSos = state.alerts.firstOrNull {
+                    AlertType.safeParse(it.type) == AlertType.SOS && !it.acknowledged
+                }
+                if (activeSos != null) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = StatusLockedContainer),
+                            border = BorderStroke(2.dp, StatusLocked),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("parent_sos_banner"),
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(16.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(Icons.Filled.Warning, contentDescription = null, tint = StatusLocked)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = strings.sosUrgentBanner,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = StatusLocked,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = activeSos.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (child.lastLatitude != null && child.lastLongitude != null) {
+                                        OpenInMapsButton(
+                                            onClick = {
+                                                openInGoogleMaps(
+                                                    context = context,
+                                                    latitude = child.lastLatitude,
+                                                    longitude = child.lastLongitude,
+                                                    label = "${child.childName} SOS",
+                                                )
+                                            },
+                                            label = strings.openInMaps,
+                                            modifier = Modifier.weight(1f),
+                                            testTag = "sos_open_maps_button",
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { onAcknowledgeAlert(activeSos) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = StatusLocked),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("sos_acknowledge_button"),
+                                    ) {
+                                        Text(strings.acknowledge)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pending Extra-Time Requests from Child
+                val pendingRequests = state.timeRequests.filter { it.status == "PENDING" }
+                if (pendingRequests.isNotEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = StatusWarningContainer.copy(alpha = 0.7f)),
+                            border = BorderStroke(1.dp, StatusWarning),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("parent_time_requests_card"),
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(16.dp),
+                            ) {
+                                Text(
+                                    text = "${strings.timeRequestsTitle} (${pendingRequests.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                pendingRequests.forEach { req ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(12.dp),
+                                        ) {
+                                            Text(
+                                                text = "${child.childName} asked for +${req.requestedMinutes} min",
+                                                style = MaterialTheme.typography.titleSmall,
+                                            )
+                                            Text(
+                                                text = req.reason,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    onClick = { onRespondTimeRequest(child, req, true) },
+                                                    enabled = !state.isBusy,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = StatusSafe),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("approve_time_req_${req.id}"),
+                                                ) {
+                                                    Text(strings.approve)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onRespondTimeRequest(child, req, false) },
+                                                    enabled = !state.isBusy,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("deny_time_req_${req.id}"),
+                                                ) {
+                                                    Text(strings.deny)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item {
                     ChildHeroStatusCard(
                         child = child,
@@ -346,9 +545,41 @@ private fun ParentOverviewTab(
                 }
 
                 item {
+                    val usageMap = weeklyEntities.associate { it.dateKey to it.usedMinutes }
+                    val bars = remember(usageMap, child.usedTodayMinutes) {
+                        buildLastSevenDaysBars(usageMap, todayMinutesFallback = child.usedTodayMinutes)
+                    }
+                    WeeklyUsageBarChart(
+                        bars = bars,
+                        dailyLimitMinutes = child.dailyLimitMinutes,
+                        topApps = state.appRules.sortedByDescending { it.usageMinutesToday }.take(3),
+                        strings = strings,
+                    )
+                }
+
+                item {
                     BedtimeCard(
                         child = child,
                         onEditSchedule = { showScheduleDialog = true },
+                    )
+                }
+
+                item {
+                    SchoolModeCard(
+                        child = child,
+                        strings = strings,
+                        onEditSchedule = { showScheduleDialog = true },
+                    )
+                }
+
+                item {
+                    LiveScreenViewCard(
+                        child = child,
+                        latestRequest = state.screenRequests.firstOrNull(),
+                        strings = strings,
+                        isBusy = state.isBusy,
+                        onRequest = { onRequestScreenView(child) },
+                        onEnd = { reqId -> onEndScreenView(child, reqId) },
                     )
                 }
 
@@ -406,9 +637,9 @@ private fun ParentOverviewTab(
         ScheduleEditorDialog(
             child = child,
             onDismiss = { showScheduleDialog = false },
-            onSave = { limit, bedEnabled, sH, sM, eH, eM, locEnabled ->
+            onSave = { limit, bedEnabled, sH, sM, eH, eM, locEnabled, schoolEnabled, scSH, scSM, scEH, scEM ->
                 showScheduleDialog = false
-                onSaveSchedule(child, limit, bedEnabled, sH, sM, eH, eM, locEnabled)
+                onSaveSchedule(child, limit, bedEnabled, sH, sM, eH, eM, locEnabled, schoolEnabled, scSH, scSM, scEH, scEM)
             },
         )
     }
@@ -493,7 +724,7 @@ private fun ChildHeroStatusCard(
     onEditSchedule: () -> Unit,
     isBusy: Boolean,
 ) {
-    val isPaused = child.locked || child.isInBedtimeWindow || child.isDailyLimitReached
+    val isPaused = child.locked || child.isInBedtimeWindow || child.isInSchoolModeWindow || child.isDailyLimitReached
     Card(
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
@@ -795,22 +1026,174 @@ private fun LockReasonDialog(
 }
 
 @Composable
+private fun SchoolModeCard(
+    child: ChildDevice,
+    strings: SafeNestStrings,
+    onEditSchedule: () -> Unit,
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onEditSchedule),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(18.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.School,
+                    contentDescription = strings.schoolModeTitle,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(strings.schoolModeTitle, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = if (child.schoolModeEnabled) {
+                        BedtimeHelper.formatWindow(
+                            child.schoolStartHour.toInt(),
+                            child.schoolStartMinute.toInt(),
+                            child.schoolEndHour.toInt(),
+                            child.schoolEndMinute.toInt(),
+                        )
+                    } else strings.schoolModeSubtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            StatusPill(
+                label = when {
+                    !child.schoolModeEnabled -> "Off"
+                    child.isInSchoolModeWindow -> "Active now"
+                    else -> "Scheduled"
+                },
+                containerColor = if (child.isInSchoolModeWindow) StatusWarningContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = if (child.isInSchoolModeWindow) StatusWarning else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveScreenViewCard(
+    child: ChildDevice,
+    latestRequest: ScreenViewRequest?,
+    strings: SafeNestStrings,
+    isBusy: Boolean,
+    onRequest: () -> Unit,
+    onEnd: (String) -> Unit,
+) {
+    val activeReq = latestRequest?.takeIf { it.status == "PENDING" || it.status == "ACCEPTED" }
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(18.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ScreenShare,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(strings.liveScreenTitle, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = when (activeReq?.status) {
+                            "PENDING" -> "Waiting for ${child.childName}'s explicit consent…"
+                            "ACCEPTED" -> "Consent granted on child phone. Configure WebRTC STUN/TURN server to stream video."
+                            else -> "One-tap consented handshake via Android MediaProjection."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                StatusPill(
+                    label = activeReq?.status ?: "Idle",
+                    containerColor = when (activeReq?.status) {
+                        "ACCEPTED" -> StatusSafeContainer
+                        "PENDING" -> StatusWarningContainer
+                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = when (activeReq?.status) {
+                        "ACCEPTED" -> StatusSafe
+                        "PENDING" -> StatusWarning
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            Text(
+                text = strings.screenConsentNote,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (activeReq != null) {
+                OutlinedButton(
+                    onClick = { onEnd(activeReq.id) },
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("end_screen_view_button"),
+                ) {
+                    Text(strings.endScreenSession)
+                }
+            } else {
+                Button(
+                    onClick = onRequest,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("request_screen_view_button"),
+                ) {
+                    Text(strings.requestScreenView)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ScheduleEditorDialog(
     child: ChildDevice,
     onDismiss: () -> Unit,
-    onSave: (Long, Boolean, Int, Int, Int, Int, Boolean) -> Unit,
+    onSave: (Long, Boolean, Int, Int, Int, Int, Boolean, Boolean, Int, Int, Int, Int) -> Unit,
 ) {
     var limitMinutes by remember { mutableFloatStateOf(child.dailyLimitMinutes.toFloat()) }
     var bedtimeEnabled by remember { mutableStateOf(child.bedtimeEnabled) }
     var startHour by remember { mutableIntStateOf(child.bedtimeStartHour.toInt()) }
     var endHour by remember { mutableIntStateOf(child.bedtimeEndHour.toInt()) }
+    var schoolEnabled by remember { mutableStateOf(child.schoolModeEnabled) }
+    var schoolStartHour by remember { mutableIntStateOf(child.schoolStartHour.toInt()) }
+    var schoolEndHour by remember { mutableIntStateOf(child.schoolEndHour.toInt()) }
     var locationEnabled by remember { mutableStateOf(child.locationSharingEnabled) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rules for ${child.childName}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Daily limit: ${if (limitMinutes.roundToInt() == 0) "Unlimited" else BedtimeHelper.formatDuration(limitMinutes.roundToInt().toLong())}",
                     style = MaterialTheme.typography.titleSmall,
@@ -831,7 +1214,7 @@ private fun ScheduleEditorDialog(
                 }
                 if (bedtimeEnabled) {
                     Text(
-                        text = "Starts at %02d:00".format(startHour),
+                        text = "Bedtime: %02d:00 – %02d:00".format(startHour, endHour),
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Slider(
@@ -840,15 +1223,37 @@ private fun ScheduleEditorDialog(
                         valueRange = 18f..23f,
                         steps = 4,
                     )
-                    Text(
-                        text = "Ends at %02d:00".format(endHour),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
                     Slider(
                         value = endHour.toFloat(),
                         onValueChange = { endHour = it.roundToInt() },
                         valueRange = 5f..10f,
                         steps = 4,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("School Mode lock", style = MaterialTheme.typography.titleSmall)
+                    Switch(checked = schoolEnabled, onCheckedChange = { schoolEnabled = it })
+                }
+                if (schoolEnabled) {
+                    Text(
+                        text = "School hours: %02d:00 – %02d:00".format(schoolStartHour, schoolEndHour),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Slider(
+                        value = schoolStartHour.toFloat(),
+                        onValueChange = { schoolStartHour = it.roundToInt() },
+                        valueRange = 6f..11f,
+                        steps = 4,
+                    )
+                    Slider(
+                        value = schoolEndHour.toFloat(),
+                        onValueChange = { schoolEndHour = it.roundToInt() },
+                        valueRange = 12f..18f,
+                        steps = 5,
                     )
                 }
                 Row(
@@ -872,6 +1277,11 @@ private fun ScheduleEditorDialog(
                         endHour,
                         0,
                         locationEnabled,
+                        schoolEnabled,
+                        schoolStartHour,
+                        0,
+                        schoolEndHour,
+                        0,
                     )
                 },
             ) { Text("Save Rules") }

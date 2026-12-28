@@ -75,6 +75,11 @@
         "lastLocationLabel": { "type": "string" },
         "lastSeenAt": { "type": "string", "format": "date-time" },
         "resetTokenReady": { "type": "boolean" },
+        "schoolModeEnabled": { "type": "boolean" },
+        "schoolStartHour": { "type": "integer" },
+        "schoolStartMinute": { "type": "integer" },
+        "schoolEndHour": { "type": "integer" },
+        "schoolEndMinute": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -92,6 +97,7 @@
         "appLabel": { "type": "string" },
         "usageMinutesToday": { "type": "integer" },
         "blocked": { "type": "boolean" },
+        "dailyLimitMinutes": { "type": "integer", "description": "0 means unlimited unless blocked." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["parentUid", "childUid", "memberUids", "packageName", "appLabel", "usageMinutesToday", "blocked", "updatedAt"]
@@ -159,7 +165,7 @@
         "parentUid": { "type": "string" },
         "childUid": { "type": "string" },
         "memberUids": { "type": "array" },
-        "type": { "type": "string", "enum": ["ZONE_ENTER", "ZONE_EXIT", "LOCKED", "UNLOCKED", "BEDTIME", "PAIRED", "UNPAIRED", "LIMIT_REACHED", "APP_BLOCKED", "PASSWORD_RESET"] },
+        "type": { "type": "string", "enum": ["ZONE_ENTER", "ZONE_EXIT", "LOCKED", "UNLOCKED", "BEDTIME", "PAIRED", "UNPAIRED", "LIMIT_REACHED", "APP_BLOCKED", "PASSWORD_RESET", "SOS", "TIME_REQUEST", "SCREEN_SHARE"] },
         "title": { "type": "string" },
         "message": { "type": "string" },
         "zoneName": { "type": "string" },
@@ -168,6 +174,39 @@
         "expiresAtMillis": { "type": "integer" }
       },
       "required": ["parentUid", "childUid", "memberUids", "type", "title", "message", "acknowledged", "createdAt", "expiresAtMillis"]
+    },
+    "TimeRequest": {
+      "title": "TimeRequest",
+      "description": "Child request asking the parent for extra screen time minutes.",
+      "type": "object",
+      "properties": {
+        "parentUid": { "type": "string" },
+        "childUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "requestedMinutes": { "type": "integer" },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "DENIED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "expiresAtMillis": { "type": "integer" }
+      },
+      "required": ["parentUid", "childUid", "memberUids", "requestedMinutes", "reason", "status", "createdAt", "updatedAt", "expiresAtMillis"]
+    },
+    "ScreenViewRequest": {
+      "title": "ScreenViewRequest",
+      "description": "Explicit per-session consent handshake for parent live screen view (MediaProjection + WebRTC).",
+      "type": "object",
+      "properties": {
+        "parentUid": { "type": "string" },
+        "childUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DECLINED", "ENDED"] },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "expiresAtMillis": { "type": "integer" }
+      },
+      "required": ["parentUid", "childUid", "memberUids", "status", "note", "createdAt", "updatedAt", "expiresAtMillis"]
     }
   },
   "firestore": {
@@ -206,6 +245,14 @@
     "/families/{familyId}/children/{childId}/alerts/{alertId}": {
       "schema": { "$ref": "#/entities/SafetyAlert" },
       "description": "30-day supervision and safe-zone alert log."
+    },
+    "/families/{familyId}/children/{childId}/timeRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/TimeRequest" },
+      "description": "Child requests for extra screen time minutes."
+    },
+    "/families/{familyId}/children/{childId}/screenRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ScreenViewRequest" },
+      "description": "Per-session consented live screen view signaling requests."
     }
   }
 }
