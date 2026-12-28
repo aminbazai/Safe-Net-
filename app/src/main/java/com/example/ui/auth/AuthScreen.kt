@@ -1,9 +1,15 @@
 package com.example.ui.auth
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import android.widget.Toast
+import java.security.MessageDigest
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +42,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -94,6 +101,38 @@ private fun resolveDefaultWebClientId(context: Context): String? {
     } catch (_: Exception) {
         null
     }
+}
+
+private fun readApkSigningFingerprint(context: Context, algorithm: String): String {
+    return try {
+        val pm = context.packageManager
+        val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo
+            val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo?.signingCertificateHistory
+            }
+            sigs?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            @Suppress("DEPRECATION")
+            info.signatures?.firstOrNull()?.toByteArray()
+        } ?: return "Unavailable"
+
+        val digest = MessageDigest.getInstance(algorithm).digest(certBytes)
+        digest.joinToString(":") { "%02x".format(it) }
+    } catch (_: Exception) {
+        "Unavailable"
+    }
+}
+
+private fun copyText(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    Toast.makeText(context, "$label copied!", Toast.LENGTH_SHORT).show()
 }
 
 fun attemptAutoSignIn(
@@ -168,8 +207,16 @@ fun onGoogleSignInClicked(
                 onAuthError("Unexpected credential type received.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            val detail = e.message?.takeIf { it.isNotBlank() }
+            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: $detail", e)
             onAuthCancelled()
+            onAuthError(
+                buildString {
+                    append("Google Sign-In could not complete")
+                    if (detail != null) append(" ($detail)")
+                    append(". If this happened right after picking your Gmail account, add this APK's SHA-1 and SHA-256 below to Firebase Console → Project Settings → Your Android App.")
+                }
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -330,20 +377,65 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
 
             Spacer(Modifier.height(24.dp))
 
+            val apkSha1 = remember(context) { readApkSigningFingerprint(context, "SHA-1") }
+            val apkSha256 = remember(context) { readApkSigningFingerprint(context, "SHA-256") }
+
             AnimatedVisibility(visible = errorMessage != null) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp),
+                        .padding(bottom = 12.dp)
+                        .testTag("auth_error_card"),
                 ) {
-                    Text(
-                        text = errorMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(14.dp),
-                    )
+                    ) {
+                        Text(
+                            text = errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        if (apkSha1 != "Unavailable") {
+                            Text(
+                                text = "SHA-1: $apkSha1",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Text(
+                                text = "SHA-256: $apkSha256",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { copyText(context, "SHA-1", apkSha1) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("copy_sha1_button"),
+                                ) {
+                                    Text("Copy SHA-1", style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(
+                                    onClick = { copyText(context, "SHA-256", apkSha256) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("copy_sha256_button"),
+                                ) {
+                                    Text("Copy SHA-256", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
