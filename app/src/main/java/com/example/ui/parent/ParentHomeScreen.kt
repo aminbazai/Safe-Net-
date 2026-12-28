@@ -1,5 +1,9 @@
 package com.example.ui.parent
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -33,6 +37,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -144,10 +149,23 @@ fun ParentHomeScreen(
     onSwitchRole: () -> Unit,
     onSignOut: () -> Unit,
 ) {
+    val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val strings = remember(languageCode) { AppStrings.forCode(languageCode) }
     var activeTab by remember { mutableStateOf(ParentTab.OVERVIEW) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !com.example.device.NotificationHelper.hasNotificationPermission(context)
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LaunchedEffect(state.message, state.error) {
         val text = state.error ?: state.message ?: return@LaunchedEffect
@@ -528,11 +546,13 @@ private fun ParentOverviewTab(
                 item {
                     ChildHeroStatusCard(
                         child = child,
+                        strings = strings,
                         onLockClick = {
                             if (child.locked) onToggleLock(child, false, "")
                             else showLockDialog = true
                         },
                         onEditSchedule = { showScheduleDialog = true },
+                        onDeleteClick = { showUnpairDialog = true },
                         isBusy = state.isBusy,
                     )
                 }
@@ -586,6 +606,7 @@ private fun ParentOverviewTab(
                 item {
                     DeviceTransparencyStatusCard(
                         child = child,
+                        strings = strings,
                         onUnpairClick = { showUnpairDialog = true },
                     )
                 }
@@ -646,8 +667,15 @@ private fun ParentOverviewTab(
     if (showUnpairDialog && child != null) {
         AlertDialog(
             onDismissRequest = { showUnpairDialog = false },
-            title = { Text("Unpair ${child.childName}'s phone?") },
-            text = { Text("Supervision stops on the child phone right away. You can re-pair anytime with a new one-time QR code.") },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text(strings.removeDeviceTitle) },
+            text = { Text("${child.childName}: ${strings.removeDeviceBody}") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -655,10 +683,11 @@ private fun ParentOverviewTab(
                         onUnpair(child)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) { Text("Unpair") }
+                    modifier = Modifier.testTag("parent_delete_confirm_button"),
+                ) { Text(strings.deleteDevice) }
             },
             dismissButton = {
-                TextButton(onClick = { showUnpairDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showUnpairDialog = false }) { Text(strings.cancel) }
             },
         )
     }
@@ -720,8 +749,10 @@ private fun EmptyPairedCard(onGoToPairing: () -> Unit) {
 @Composable
 private fun ChildHeroStatusCard(
     child: ChildDevice,
+    strings: SafeNestStrings,
     onLockClick: () -> Unit,
     onEditSchedule: () -> Unit,
+    onDeleteClick: () -> Unit,
     isBusy: Boolean,
 ) {
     val isPaused = child.locked || child.isInBedtimeWindow || child.isInSchoolModeWindow || child.isDailyLimitReached
@@ -826,6 +857,28 @@ private fun ChildHeroStatusCard(
                     Spacer(Modifier.width(6.dp))
                     Text("Rules")
                 }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onDeleteClick,
+                enabled = !isBusy,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("parent_delete_device_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.DeleteForever,
+                    contentDescription = strings.deleteDevice,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(strings.deleteDevice)
             }
         }
     }
@@ -948,6 +1001,7 @@ private fun BedtimeCard(
 @Composable
 private fun DeviceTransparencyStatusCard(
     child: ChildDevice,
+    strings: SafeNestStrings,
     onUnpairClick: () -> Unit,
 ) {
     Surface(
@@ -968,8 +1022,11 @@ private fun DeviceTransparencyStatusCard(
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
             }
-            TextButton(onClick = onUnpairClick) {
-                Text("Unpair", color = MaterialTheme.colorScheme.error)
+            TextButton(
+                onClick = onUnpairClick,
+                modifier = Modifier.testTag("parent_transparency_delete_button"),
+            ) {
+                Text(strings.deleteDevice, color = MaterialTheme.colorScheme.error)
             }
         }
     }

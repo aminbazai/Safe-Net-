@@ -60,6 +60,12 @@ data class SafeNestStrings(
     val screenShareConsentBody: String,
     val backgroundSyncActive: String,
     val noDataYet: String,
+    val deleteDevice: String,
+    val removeDeviceTitle: String,
+    val removeDeviceBody: String,
+    val childDeleteTitle: String,
+    val childDeleteSubtitle: String,
+    val childDeleteDialogBody: String,
 )
 
 object AppStrings {
@@ -119,6 +125,12 @@ object AppStrings {
         screenShareConsentBody = "Your parent asked to view your screen right now. Android will show the system screen-capture prompt only if you tap Accept.",
         backgroundSyncActive = "Auto-sync active (every 15 min)",
         noDataYet = "No usage data recorded yet.",
+        deleteDevice = "Delete Device",
+        removeDeviceTitle = "Delete this paired phone?",
+        removeDeviceBody = "This removes the device from your dashboard, deletes its saved history and rules, and stops supervision on the child phone. You can re-pair anytime with a new QR code.",
+        childDeleteTitle = "Delete & Unpair This Phone",
+        childDeleteSubtitle = "Remove this phone from your parent's dashboard and clear local supervision data.",
+        childDeleteDialogBody = "This deletes this paired device from the parent dashboard, clears all saved offline rules, and stops SafeNest supervision on this phone.",
     )
 
     val urdu = SafeNestStrings(
@@ -177,6 +189,12 @@ object AppStrings {
         screenShareConsentBody = "آپ کے والدین ابھی آپ کی اسکرین دیکھنا چاہتے ہیں۔ اگر آپ اجازت دیں گے تب ہی Android کا اسکرین کیپچر پرامپٹ کھلے گا۔",
         backgroundSyncActive = "آٹو سنک فعال (ہر 15 منٹ)",
         noDataYet = "ابھی تک استعمال کا ڈیٹا موجود نہیں۔",
+        deleteDevice = "ڈیوائس ڈیلیٹ کریں",
+        removeDeviceTitle = "یہ پیئر کیا گیا فون ڈیلیٹ کریں؟",
+        removeDeviceBody = "یہ ڈیوائس آپ کے ڈیش بورڈ سے ہٹا دے گا، اس کی ہسٹری اور رولز صاف کر دے گا، اور بچے کے فون پر نگرانی بند کر دے گا۔ آپ نیا QR کوڈ بنا کر دوبارہ پیئر کر سکتے ہیں۔",
+        childDeleteTitle = "یہ فون ڈیلیٹ / ان پیئر کریں",
+        childDeleteSubtitle = "یہ فون والدین کے ڈیش بورڈ سے ہٹائیں اور لوکل ڈیٹا صاف کریں۔",
+        childDeleteDialogBody = "یہ پیئر کیا گیا فون والدین کے ڈیش بورڈ سے ڈیلیٹ کر دے گا، تمام محفوظ آف لائن رولز صاف کر دے گا اور اس فون پر نگرانی بند کر دے گا۔",
     )
 
     fun forCode(code: String): SafeNestStrings = if (code == "ur") urdu else english

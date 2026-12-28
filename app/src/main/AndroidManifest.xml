@@ -22,6 +22,7 @@
     <!-- Visible permanent supervision notification & foreground service -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
@@ -71,11 +72,19 @@
             </intent-filter>
         </receiver>
 
-        <!-- Visible foreground supervision service with permanent notification -->
+        <!-- Transparent full-screen pause screen shown when locked / bedtime / school / limit active -->
+        <activity
+            android:name=".ui.child.LockOverlayActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.MyApplication" />
+
+        <!-- Visible foreground supervision service with permanent notification & real-time lock listener -->
         <service
             android:name=".service.SupervisionService"
             android:exported="false"
-            android:foregroundServiceType="location" />
+            android:foregroundServiceType="dataSync|location" />
 
         <!-- Restore visible supervision notification after device reboot when paired -->
         <receiver

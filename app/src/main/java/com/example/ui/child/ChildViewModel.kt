@@ -22,6 +22,7 @@ import com.example.device.AppUsageHelper
 import com.example.device.DevicePolicyHelper
 import com.example.device.LocationTracker
 import com.example.device.NetworkMonitor
+import com.example.device.NotificationHelper
 import com.example.device.SupervisionSyncWorker
 import com.example.security.CryptoHelper
 import com.example.service.SupervisionService
@@ -122,8 +123,12 @@ class ChildViewModel(
     val uiState: StateFlow<ChildUiState> = _uiState.asStateFlow()
 
     private var syncJob: Job? = null
-    private var lastKnownLocked = false
+    private var lastKnownLockReason: String? = null
     private var hasConfirmedRemoteDevice = false
+    private val seenScreenRequestIds = mutableSetOf<String>()
+    private var screenReqSeeded = false
+    private val seenTimeReqStatuses = mutableMapOf<String, String>()
+    private var timeReqSeeded = false
 
     init {
         observeNetworkAndPending()
@@ -298,12 +303,13 @@ class ChildViewModel(
                     }
                     .collect { device ->
                         if (device == null) {
-                            // Parent unpaired this child device (or doc no longer exists)
+                            // Parent deleted/unpaired this child device (or doc no longer exists)
                             hasConfirmedRemoteDevice = false
-                            dao.clearPolicy(currentUserId)
-                            prefs.clearPairing()
-                            SupervisionSyncWorker.cancel(appContext)
-                            SupervisionService.stop(appContext)
+                            lastKnownLockReason = null
+                            if (networkMonitor.isCurrentlyOnline()) {
+                                repository.clearUserFamilyId()
+                            }
+                            clearLocalChildState()
                             _uiState.update {
                                 it.copy(
                                     isPaired = false,
@@ -311,7 +317,12 @@ class ChildViewModel(
                                     parentUid = null,
                                     device = null,
                                     offlinePolicy = null,
-                                    message = "This device is not currently paired with a parent.",
+                                    safeZones = emptyList(),
+                                    timeRequests = emptyList(),
+                                    screenRequests = emptyList(),
+                                    blockedAppsCount = 0,
+                                    syncedAppsCount = 0,
+                                    message = "This device was removed from the parent dashboard.",
                                 )
                             }
                             syncJob?.cancel()
@@ -320,9 +331,9 @@ class ChildViewModel(
                             hasConfirmedRemoteDevice = true
                             saveOfflinePolicy(familyId, device)
                             prefs.savePairing(familyId, device.parentUid, device.childName)
-                            val wasLocked = lastKnownLocked
-                            val nowLocked = device.locked
-                            lastKnownLocked = nowLocked
+                            val wasReason = lastKnownLockReason
+                            val nowReason = device.effectiveLockReason
+                            lastKnownLockReason = nowReason
                             _uiState.update {
                                 it.copy(
                                     isPaired = true,
@@ -331,9 +342,25 @@ class ChildViewModel(
                                     childName = device.childName,
                                 )
                             }
-                            if (nowLocked && !wasLocked) {
-                                // Enforce real OS screen lock when Device Admin is active
+                            if (nowReason != null && wasReason == null) {
+                                NotificationHelper.postAlert(
+                                    context = appContext,
+                                    title = "Phone Paused",
+                                    body = nowReason,
+                                    tagKey = "child_lock_state",
+                                    urgent = true,
+                                )
                                 DevicePolicyHelper.lockDeviceIfAllowed(appContext)
+                                LockOverlayActivity.show(appContext, nowReason)
+                            } else if (nowReason == null && wasReason != null) {
+                                NotificationHelper.postAlert(
+                                    context = appContext,
+                                    title = "Phone Unlocked",
+                                    body = "Your parent removed the pause.",
+                                    tagKey = "child_lock_state",
+                                    urgent = false,
+                                )
+                                LockOverlayActivity.dismiss(appContext)
                             }
                             updatePermanentNotification()
                             if (!wasConfirmed && networkMonitor.isCurrentlyOnline()) {
@@ -393,14 +420,50 @@ class ChildViewModel(
                     .catch { e ->
                         if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
                     }
-                    .collect { reqs -> _uiState.update { it.copy(timeRequests = reqs) } }
+                    .collect { reqs ->
+                        if (timeReqSeeded) {
+                            reqs.forEach { req ->
+                                val prev = seenTimeReqStatuses[req.id]
+                                if (prev == "PENDING" && (req.status == "APPROVED" || req.status == "DENIED")) {
+                                    NotificationHelper.postAlert(
+                                        context = appContext,
+                                        title = if (req.status == "APPROVED") "Extra Time Approved!" else "Extra Time Denied",
+                                        body = if (req.status == "APPROVED") "Parent added +${req.requestedMinutes} min to today's limit."
+                                        else "Parent declined your +${req.requestedMinutes} min request.",
+                                        tagKey = "time_req_${req.id}",
+                                        urgent = req.status == "APPROVED",
+                                    )
+                                }
+                            }
+                        } else {
+                            timeReqSeeded = true
+                        }
+                        reqs.forEach { seenTimeReqStatuses[it.id] = it.status }
+                        _uiState.update { it.copy(timeRequests = reqs) }
+                    }
             }
             launch {
                 repository.observeScreenRequests(familyId, currentUserId, currentUserId)
                     .catch { e ->
                         if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
                     }
-                    .collect { reqs -> _uiState.update { it.copy(screenRequests = reqs) } }
+                    .collect { reqs ->
+                        if (screenReqSeeded) {
+                            reqs.filter { it.status == "PENDING" && it.id !in seenScreenRequestIds }.forEach { req ->
+                                NotificationHelper.postAlert(
+                                    context = appContext,
+                                    title = "Screen View Request",
+                                    body = "Your parent asked to view your screen. Open SafeNest to Accept or Decline.",
+                                    tagKey = "screen_req_${req.id}",
+                                    urgent = true,
+                                )
+                            }
+                        } else {
+                            screenReqSeeded = true
+                        }
+                        seenScreenRequestIds.addAll(reqs.map { it.id })
+                        _uiState.update { it.copy(screenRequests = reqs) }
+                    }
             }
         }
     }
@@ -433,6 +496,7 @@ class ChildViewModel(
     }
 
     fun refreshDeviceState() {
+        val wasAdmin = _uiState.value.deviceAdminActive
         val admin = DevicePolicyHelper.isAdminActive(appContext)
         val owner = DevicePolicyHelper.isDeviceOwner(appContext)
         val locPerm = LocationTracker.hasLocationPermission(appContext)
@@ -446,6 +510,13 @@ class ChildViewModel(
                 hasLocationPermission = locPerm,
                 hasUsageAccess = usagePerm,
             )
+        }
+        val activeReason = _uiState.value.effectiveLockReason
+        if (_uiState.value.isPaired && activeReason != null) {
+            LockOverlayActivity.show(appContext, activeReason)
+            if (admin && !wasAdmin) {
+                DevicePolicyHelper.lockDeviceIfAllowed(appContext)
+            }
         }
         if (hasConfirmedRemoteDevice && _uiState.value.isPaired && networkMonitor.isCurrentlyOnline()) {
             syncTelemetryOnly()
@@ -736,27 +807,85 @@ class ChildViewModel(
         }
     }
 
+    private suspend fun clearLocalChildState() {
+        dao.clearPolicy(currentUserId)
+        dao.clearPendingLocations(currentUserId)
+        dao.clearDailyUsage(currentUserId)
+        prefs.clearPairing()
+        SupervisionSyncWorker.cancel(appContext)
+        SupervisionService.stop(appContext)
+    }
+
     fun unpairSelf() {
         val familyId = _uiState.value.familyId ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
-            hasConfirmedRemoteDevice = false
-            syncJob?.cancel()
-            repository.unpairChild(familyId, currentUserId)
-            dao.clearPolicy(currentUserId)
-            prefs.clearPairing()
-            SupervisionSyncWorker.cancel(appContext)
-            SupervisionService.stop(appContext)
-            _uiState.update {
-                it.copy(
-                    isBusy = false,
-                    isPaired = false,
-                    familyId = null,
-                    parentUid = null,
-                    device = null,
-                    offlinePolicy = null,
-                    message = "Device unpaired from family supervision.",
-                )
+            if (!networkMonitor.isCurrentlyOnline()) {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        error = "Internet connection required to remove this phone from the parent dashboard.",
+                    )
+                }
+                return@launch
+            }
+            _uiState.update { it.copy(isBusy = true, error = null) }
+            val result = repository.unpairChild(familyId, currentUserId, deleteAsParent = false)
+            if (result.isSuccess) {
+                hasConfirmedRemoteDevice = false
+                lastKnownLockReason = null
+                syncJob?.cancel()
+                clearLocalChildState()
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        isPaired = false,
+                        familyId = null,
+                        parentUid = null,
+                        device = null,
+                        offlinePolicy = null,
+                        safeZones = emptyList(),
+                        timeRequests = emptyList(),
+                        screenRequests = emptyList(),
+                        blockedAppsCount = 0,
+                        syncedAppsCount = 0,
+                        message = "Device deleted and unpaired from both phones.",
+                    )
+                }
+            } else {
+                val err = result.exceptionOrNull()
+                val fsCode = generateSequence<Throwable>(err) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()?.code
+                if (fsCode == FirebaseFirestoreException.Code.NOT_FOUND) {
+                    hasConfirmedRemoteDevice = false
+                    lastKnownLockReason = null
+                    syncJob?.cancel()
+                    repository.clearUserFamilyId()
+                    clearLocalChildState()
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            isPaired = false,
+                            familyId = null,
+                            parentUid = null,
+                            device = null,
+                            offlinePolicy = null,
+                            safeZones = emptyList(),
+                            timeRequests = emptyList(),
+                            screenRequests = emptyList(),
+                            blockedAppsCount = 0,
+                            syncedAppsCount = 0,
+                            message = "Device was already removed. Local pairing cleared.",
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            error = err?.localizedMessage ?: "Could not delete device right now. Please try again.",
+                        )
+                    }
+                }
             }
         }
     }

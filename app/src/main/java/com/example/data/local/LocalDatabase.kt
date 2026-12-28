@@ -100,6 +100,9 @@ interface SupervisionDao {
     @Query("DELETE FROM pending_locations WHERE expiresAtMillis < :nowMillis")
     suspend fun purgeExpiredPendingLocations(nowMillis: Long)
 
+    @Query("DELETE FROM pending_locations WHERE childUid = :childUid")
+    suspend fun clearPendingLocations(childUid: String)
+
     @Query("SELECT * FROM daily_usage WHERE childUid = :childUid ORDER BY dateKey DESC LIMIT 7")
     fun observeWeeklyUsage(childUid: String): Flow<List<DailyUsageEntity>>
 
@@ -108,6 +111,9 @@ interface SupervisionDao {
 
     @Query("DELETE FROM daily_usage WHERE updatedAtMillis < :cutoffMillis")
     suspend fun purgeExpiredDailyUsage(cutoffMillis: Long)
+
+    @Query("DELETE FROM daily_usage WHERE childUid = :childUid")
+    suspend fun clearDailyUsage(childUid: String)
 }
 
 @Database(

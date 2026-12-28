@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -296,7 +297,9 @@ fun ChildHomeScreen(
                         }
                     },
                     onEnableAdmin = {
-                        context.startActivity(DevicePolicyHelper.buildEnableAdminIntent(context))
+                        runCatching {
+                            context.startActivity(DevicePolicyHelper.buildEnableAdminIntent(context))
+                        }
                     },
                     onCheckInLocation = {
                         if (state.hasLocationPermission) {
@@ -315,7 +318,9 @@ fun ChildHomeScreen(
                         if (state.hasUsageAccess) {
                             viewModel.syncAppUsageNow()
                         } else {
-                            context.startActivity(AppUsageHelper.buildUsageAccessSettingsIntent())
+                            runCatching {
+                                context.startActivity(AppUsageHelper.buildUsageAccessSettingsIntent(context))
+                            }
                         }
                     },
                     onSendSos = viewModel::sendSosNow,
@@ -601,6 +606,57 @@ private fun ChildStatusTab(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+            }
+        }
+
+        if (!state.deviceAdminActive) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = StatusWarningContainer.copy(alpha = 0.85f)),
+                    border = BorderStroke(1.5.dp, StatusWarning),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(16.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AdminPanelSettings,
+                                contentDescription = "Screen lock setup needed",
+                                tint = StatusWarning,
+                                modifier = Modifier.size(26.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Turn On Screen Lock Protection",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "Required so Parent's Lock Phone button can immediately lock this screen.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onEnableAdmin,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("child_top_enable_admin_button"),
+                        ) {
+                            Text("Enable Screen Lock Now")
+                        }
                     }
                 }
             }
@@ -924,13 +980,61 @@ private fun ChildStatusTab(
         }
 
         item {
-            OutlinedButton(
-                onClick = { showUnpairDialog = true },
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Disconnect / Unpair This Device")
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(18.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteForever,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.childDeleteTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Text(
+                                text = strings.childDeleteSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { showUnpairDialog = true },
+                        enabled = !state.isBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("child_delete_unpair_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteForever,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.deleteDevice)
+                    }
+                }
             }
         }
     }
@@ -960,8 +1064,15 @@ private fun ChildStatusTab(
     if (showUnpairDialog) {
         AlertDialog(
             onDismissRequest = { showUnpairDialog = false },
-            title = { Text("Unpair this phone?") },
-            text = { Text("This stops SafeNest supervision on this device and clears its saved offline rules.") },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text(strings.childDeleteTitle) },
+            text = { Text(strings.childDeleteDialogBody) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -969,10 +1080,11 @@ private fun ChildStatusTab(
                         onUnpair()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) { Text("Unpair") }
+                    modifier = Modifier.testTag("child_delete_confirm_button"),
+                ) { Text(strings.deleteDevice) }
             },
             dismissButton = {
-                TextButton(onClick = { showUnpairDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showUnpairDialog = false }) { Text(strings.cancel) }
             },
         )
     }

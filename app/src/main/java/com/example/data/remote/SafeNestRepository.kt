@@ -513,14 +513,84 @@ class SafeNestRepository(
         }
     }
 
-    suspend fun unpairChild(familyId: String, childUid: String): Result<Unit> {
+    suspend fun clearUserFamilyId(): Result<Unit> {
+        var path = "users/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("users").document(uid)
+            path = ref.path
+            val snap = ref.get().await()
+            if (snap.exists() && snap.contains("familyId")) {
+                ref.update(
+                    mapOf(
+                        "familyId" to FieldValue.delete(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun deleteSubcollectionDocs(
+        familyId: String,
+        childUid: String,
+        subcollection: String,
+        queryUid: String,
+    ) {
+        try {
+            val docs = db.collection("families").document(familyId)
+                .collection("children").document(childUid)
+                .collection(subcollection)
+                .whereArrayContains("memberUids", queryUid)
+                .get()
+                .await()
+                .documents
+            for (chunk in docs.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w(
+                "SafeNestRepo",
+                "Skipping cleanup of $subcollection for child=$childUid: ${e.message}",
+            )
+        }
+    }
+
+    suspend fun unpairChild(
+        familyId: String,
+        childUid: String,
+        deleteAsParent: Boolean = false,
+    ): Result<Unit> {
         val path = "families/$familyId/children/$childUid"
         return try {
-            requireUserId()
+            val callerUid = requireUserId()
+            val memberDeletable = listOf("locationHistory", "alerts", "timeRequests", "screenRequests")
+            val parentOnlyDeletable = listOf("safeZones", "appRules", "securityActions")
+            val collectionsToDelete = if (deleteAsParent) {
+                memberDeletable + parentOnlyDeletable
+            } else {
+                memberDeletable
+            }
+            for (sub in collectionsToDelete) {
+                deleteSubcollectionDocs(familyId, childUid, sub, callerUid)
+            }
             db.collection("families").document(familyId)
                 .collection("children").document(childUid)
                 .delete()
                 .await()
+            if (!deleteAsParent) {
+                clearUserFamilyId()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

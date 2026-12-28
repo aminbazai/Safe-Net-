@@ -1,8 +1,10 @@
 package com.example.ui.parent
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.AlertType
 import com.example.data.model.AppRule
 import com.example.data.model.ChildDevice
 import com.example.data.model.Family
@@ -14,6 +16,7 @@ import com.example.data.model.ScreenViewRequest
 import com.example.data.model.SecurityAction
 import com.example.data.model.TimeRequest
 import com.example.data.remote.SafeNestRepository
+import com.example.device.NotificationHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -50,6 +53,7 @@ class ParentViewModel(
     private val repository: SafeNestRepository,
     private val currentUserId: String,
     private val displayName: String,
+    private val appContext: Context? = null,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(ParentUiState())
     val uiState: StateFlow<ParentUiState> = _uiState.asStateFlow()
@@ -57,6 +61,8 @@ class ParentViewModel(
     private var childrenJob: Job? = null
     private var codesJob: Job? = null
     private var detailsJob: Job? = null
+    private val seenAlertIds = mutableSetOf<String>()
+    private var alertsSeeded = false
 
     init {
         bootstrapFamily()
@@ -106,7 +112,15 @@ class ParentViewModel(
                     } else {
                         detailsJob?.cancel()
                         _uiState.update {
-                            it.copy(locationHistory = emptyList(), safeZones = emptyList(), alerts = emptyList())
+                            it.copy(
+                                locationHistory = emptyList(),
+                                safeZones = emptyList(),
+                                alerts = emptyList(),
+                                appRules = emptyList(),
+                                securityActions = emptyList(),
+                                timeRequests = emptyList(),
+                                screenRequests = emptyList(),
+                            )
                         }
                     }
                 }
@@ -158,7 +172,40 @@ class ParentViewModel(
                         if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
                         Log.w("ParentVM", "alerts error", e)
                     }
-                    .collect { alerts -> _uiState.update { it.copy(alerts = alerts) } }
+                    .collect { alerts ->
+                        if (appContext != null) {
+                            if (alertsSeeded) {
+                                alerts.filter { !it.acknowledged && it.id !in seenAlertIds }.forEach { alert ->
+                                    val type = AlertType.safeParse(alert.type)
+                                    val urgent = type == AlertType.SOS ||
+                                        type == AlertType.ZONE_EXIT ||
+                                        type == AlertType.TIME_REQUEST ||
+                                        type == AlertType.SCREEN_SHARE
+                                    if (type in setOf(
+                                            AlertType.SOS,
+                                            AlertType.ZONE_ENTER,
+                                            AlertType.ZONE_EXIT,
+                                            AlertType.TIME_REQUEST,
+                                            AlertType.SCREEN_SHARE,
+                                            AlertType.PAIRED,
+                                        )
+                                    ) {
+                                        NotificationHelper.postAlert(
+                                            context = appContext,
+                                            title = alert.title,
+                                            body = alert.message,
+                                            tagKey = "parent_alert_${alert.id}",
+                                            urgent = urgent,
+                                        )
+                                    }
+                                }
+                            } else {
+                                alertsSeeded = true
+                            }
+                        }
+                        seenAlertIds.addAll(alerts.map { it.id })
+                        _uiState.update { it.copy(alerts = alerts) }
+                    }
             }
             launch {
                 repository.observeAppRules(familyId, childUid, currentUserId)
@@ -237,10 +284,16 @@ class ParentViewModel(
             _uiState.update { it.copy(isBusy = true, error = null) }
             repository.updateChildLock(familyId, child, lock, reason)
                 .onSuccess {
+                    val msg = when {
+                        lock && !child.deviceAdminActive ->
+                            "${child.childName}'s phone paused! Enable Device Admin on the child phone for instant hardware screen lock."
+                        lock -> "${child.childName}'s phone locked & paused."
+                        else -> "${child.childName}'s phone unlocked."
+                    }
                     _uiState.update {
                         it.copy(
                             isBusy = false,
-                            message = if (lock) "${child.childName}'s phone paused." else "${child.childName}'s phone unlocked.",
+                            message = msg,
                         )
                     }
                 }
@@ -371,13 +424,23 @@ class ParentViewModel(
     fun unpairSelectedChild(child: ChildDevice) {
         val familyId = _uiState.value.family?.id ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
-            repository.unpairChild(familyId, child.childUid)
+            _uiState.update { it.copy(isBusy = true, error = null) }
+            repository.unpairChild(familyId, child.childUid, deleteAsParent = true)
                 .onSuccess {
-                    _uiState.update { it.copy(isBusy = false, message = "Unpaired ${child.childName}'s device.") }
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            message = "Deleted ${child.childName}'s device from your dashboard.",
+                        )
+                    }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(isBusy = false, error = err.localizedMessage) }
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            error = err.localizedMessage ?: "Could not delete device. Check internet and try again.",
+                        )
+                    }
                 }
         }
     }

@@ -278,6 +278,7 @@ private fun AuthenticatedHost(
                             repository = SafeNestRepository(db),
                             currentUserId = userId,
                             displayName = displayName,
+                            appContext = app,
                         )
                     }
                 },

@@ -4,6 +4,8 @@
     <string name="device_admin_description">Allows your parent to lock this device during bedtime, screen-time limits, or instant pause. Supervision is always visible.</string>
     <string name="notif_channel_supervision">Supervision Status</string>
     <string name="notif_channel_supervision_desc">Permanent notification showing that SafeNest family supervision is active on this device.</string>
+    <string name="notif_channel_alerts">Safety Alerts &amp; Lock Updates</string>
+    <string name="notif_channel_alerts_desc">High-priority notifications for SOS emergencies, safe-zone alerts, lock/unlock updates, and requests.</string>
     <string name="notif_supervision_title">SafeNest Supervision Is On</string>
     <string name="notif_supervision_body">Connected to your parent. Tap to view exactly what is shared.</string>
     <string name="notif_supervision_locked_body">This phone is currently paused by your parent.</string>

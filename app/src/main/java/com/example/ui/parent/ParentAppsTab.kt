@@ -130,9 +130,9 @@ fun ParentAppsTab(
                         subtitle = "Uses Device Owner resetPasswordWithToken (API 26+)",
                         trailing = {
                             StatusPill(
-                                label = if (child.resetTokenReady) "Token ready" else "Owner needed",
-                                containerColor = if (child.resetTokenReady) StatusSafeContainer else StatusWarningContainer,
-                                contentColor = if (child.resetTokenReady) StatusSafe else StatusWarning,
+                                label = if (child.resetTokenReady) "Token ready" else "Optional ADB",
+                                containerColor = if (child.resetTokenReady) StatusSafeContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = if (child.resetTokenReady) StatusSafe else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
                     )

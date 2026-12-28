@@ -103,7 +103,7 @@ private fun resolveDefaultWebClientId(context: Context): String? {
     }
 }
 
-private fun readApkSigningFingerprint(context: Context, algorithm: String): String {
+fun readApkSigningFingerprint(context: Context, algorithm: String): String {
     return try {
         val pm = context.packageManager
         val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -129,7 +129,7 @@ private fun readApkSigningFingerprint(context: Context, algorithm: String): Stri
     }
 }
 
-private fun copyText(context: Context, label: String, text: String) {
+fun copyText(context: Context, label: String, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
     Toast.makeText(context, "$label copied!", Toast.LENGTH_SHORT).show()

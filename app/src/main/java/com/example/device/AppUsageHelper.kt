@@ -36,8 +36,20 @@ object AppUsageHelper {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    fun buildUsageAccessSettingsIntent(): Intent =
-        Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+    fun buildUsageAccessSettingsIntent(context: Context? = null): Intent {
+        if (context != null) {
+            val specific = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                data = android.net.Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (specific.resolveActivity(context.packageManager) != null) {
+                return specific
+            }
+        }
+        return Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
 
     /**
      * Reads launchable apps (via Play-compliant <queries> MAIN/LAUNCHER intent)
