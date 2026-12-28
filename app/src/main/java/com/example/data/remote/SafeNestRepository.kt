@@ -308,7 +308,7 @@ class SafeNestRepository(
                 "lockReason" to "",
                 "dailyLimitMinutes" to 120L,
                 "usedTodayMinutes" to 0L,
-                "bedtimeEnabled" to true,
+                "bedtimeEnabled" to false,
                 "bedtimeStartHour" to 21L,
                 "bedtimeStartMinute" to 30L,
                 "bedtimeEndHour" to 7L,
@@ -1279,16 +1279,26 @@ class SafeNestRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
-            if (approved && child.dailyLimitMinutes > 0L) {
-                val newLimit = (child.dailyLimitMinutes + request.requestedMinutes).coerceIn(0L, 1440L)
+            if (approved) {
+                val updates = mutableMapOf<String, Any>(
+                    "locked" to false,
+                    "lockReason" to "",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                if (child.dailyLimitMinutes > 0L) {
+                    val baseLimit = maxOf(child.dailyLimitMinutes, child.usedTodayMinutes)
+                    updates["dailyLimitMinutes"] = (baseLimit + request.requestedMinutes).coerceIn(0L, 1440L)
+                }
+                if (child.isInBedtimeWindow) {
+                    updates["bedtimeEnabled"] = false
+                }
+                if (child.isInSchoolModeWindow) {
+                    updates["schoolModeEnabled"] = false
+                }
                 db.collection("families").document(familyId)
                     .collection("children").document(child.childUid)
-                    .update(
-                        mapOf(
-                            "dailyLimitMinutes" to newLimit,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        )
-                    ).await()
+                    .update(updates)
+                    .await()
             }
             createAlertInternal(
                 familyId = familyId,

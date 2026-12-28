@@ -502,7 +502,7 @@ class ParentViewModel(
                     _uiState.update {
                         it.copy(
                             isBusy = false,
-                            message = if (approved) "Approved +${request.requestedMinutes}m for ${child.childName}."
+                            message = if (approved) "Approved +${request.requestedMinutes}m and unlocked ${child.childName}'s phone."
                             else "Denied extra time request.",
                         )
                     }

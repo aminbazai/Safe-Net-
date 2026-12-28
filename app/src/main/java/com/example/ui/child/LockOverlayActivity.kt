@@ -24,9 +24,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Warning
@@ -39,7 +42,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,26 +58,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.MainActivity
 import com.example.R
 import com.example.data.local.DevicePrefs
+import com.example.data.model.ChildDevice
 import com.example.data.remote.SafeNestRepository
 import com.example.device.DevicePolicyHelper
 import com.example.device.LocationTracker
 import com.example.ui.theme.SafeNestTheme
 import com.example.ui.theme.StatusLocked
 import com.example.ui.theme.StatusLockedContainer
+import com.example.ui.theme.StatusSafe
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
  * Visible full-screen pause screen displayed on the Child device when a parent lock,
- * bedtime window, School Mode, or daily limit is active. Always shows SafeNest branding,
- * the clear reason, an SOS button, and an "Ask +15m" button. Closes automatically when
- * the parent unlocks the device.
+ * bedtime window, School Mode, or daily limit is active. Listens directly to Firestore
+ * so it closes immediately when the parent unlocks or approves +15m, and always allows
+ * SOS, Ask +15m, or returning to SafeNest status/unpair without trapping the screen.
  */
 class LockOverlayActivity : ComponentActivity() {
     private val unlockReceiver = object : BroadcastReceiver() {
@@ -84,6 +94,7 @@ class LockOverlayActivity : ComponentActivity() {
     }
 
     private var reasonState = mutableStateOf("Paused by parent")
+    private var liveListener: ListenerRegistration? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,15 +105,66 @@ class LockOverlayActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(unlockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
-            ContextCompat.registerReceiver(this, unlockReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            ContextCompat.registerReceiver(this, unlockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         }
 
         setContent {
             SafeNestTheme {
+                val context = LocalContext.current
+                val scope = rememberCoroutineScope()
+
+                DisposableEffect(Unit) {
+                    var registration: ListenerRegistration? = null
+                    scope.launch {
+                        if (FirebaseApp.getApps(context).isNotEmpty()) {
+                            val uid = Firebase.auth.currentUser?.uid
+                            val session = DevicePrefs(context).sessionFlow.first()
+                            val familyId = session.familyId
+                            if (!uid.isNullOrBlank() && !familyId.isNullOrBlank()) {
+                                val db = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+                                registration = db.collection("families").document(familyId)
+                                    .collection("children").document(uid)
+                                    .addSnapshotListener { snap, _ ->
+                                        if (snap == null || !snap.exists()) {
+                                            finish()
+                                            return@addSnapshotListener
+                                        }
+                                        val dev = snap.toObject(
+                                            ChildDevice::class.java,
+                                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                                        )
+                                        val liveReason = dev?.effectiveLockReason
+                                        if (liveReason == null) {
+                                            finish()
+                                        } else {
+                                            reasonState.value = liveReason
+                                        }
+                                    }
+                                liveListener = registration
+                            }
+                        }
+                    }
+                    onDispose {
+                        registration?.remove()
+                        liveListener = null
+                    }
+                }
+
                 LockOverlayScreen(
                     reason = reasonState.value,
                     onRequestEnableAdmin = {
                         runCatching { startActivity(DevicePolicyHelper.buildEnableAdminIntent(this)) }
+                    },
+                    onOpenSafeNest = {
+                        snoozeTemporarily()
+                        startActivity(
+                            Intent(this, MainActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            }
+                        )
+                        finish()
                     },
                 )
             }
@@ -118,6 +180,8 @@ class LockOverlayActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        liveListener?.remove()
+        liveListener = null
         runCatching { unregisterReceiver(unlockReceiver) }
         super.onDestroy()
     }
@@ -125,6 +189,14 @@ class LockOverlayActivity : ComponentActivity() {
     companion object {
         const val ACTION_UNLOCKED = "com.example.ACTION_SAFENEST_UNLOCKED"
         const val EXTRA_REASON = "extra_lock_reason"
+        @Volatile
+        private var snoozeUntilMillis: Long = 0L
+
+        fun snoozeTemporarily(durationMillis: Long = 30_000L) {
+            snoozeUntilMillis = System.currentTimeMillis() + durationMillis
+        }
+
+        fun isSnoozed(): Boolean = System.currentTimeMillis() < snoozeUntilMillis
 
         fun show(context: Context, reason: String) {
             val intent = Intent(context, LockOverlayActivity::class.java).apply {
@@ -138,6 +210,7 @@ class LockOverlayActivity : ComponentActivity() {
         }
 
         fun dismiss(context: Context) {
+            snoozeUntilMillis = 0L
             val intent = Intent(ACTION_UNLOCKED).apply {
                 setPackage(context.packageName)
             }
@@ -150,15 +223,17 @@ class LockOverlayActivity : ComponentActivity() {
 private fun LockOverlayScreen(
     reason: String,
     onRequestEnableAdmin: () -> Unit,
+    onOpenSafeNest: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var feedback by remember { mutableStateOf<String?>(null) }
+    var feedbackOk by remember { mutableStateOf(true) }
     var isBusy by remember { mutableStateOf(false) }
     val adminActive = remember { DevicePolicyHelper.isAdminActive(context) }
 
-    // Keep child on the transparent pause screen until the parent unlocks it
-    BackHandler { }
+    // Allow Back to return cleanly to the main SafeNest status screen (never trap user)
+    BackHandler { onOpenSafeNest() }
 
     Surface(
         color = StatusLockedContainer,
@@ -169,6 +244,7 @@ private fun LockOverlayScreen(
             verticalArrangement = Arrangement.Center,
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(24.dp),
         ) {
@@ -182,14 +258,14 @@ private fun LockOverlayScreen(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(24.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Lock,
                         contentDescription = "Phone paused",
                         tint = StatusLocked,
-                        modifier = Modifier.size(56.dp),
+                        modifier = Modifier.size(52.dp),
                     )
                     Text(
                         text = "Phone Paused",
@@ -205,24 +281,26 @@ private fun LockOverlayScreen(
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = "SafeNest Supervision is visible and active. Ask your parent to unlock from their dashboard when ready.",
+                        text = "This screen closes automatically as soon as your parent unlocks or approves extra time.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
 
-                    if (!adminActive) {
-                        OutlinedButton(
-                            onClick = onRequestEnableAdmin,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("lock_overlay_enable_admin_button"),
+                    if (feedback != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (feedbackOk) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Enable Device Admin Lock")
+                            Text(
+                                text = feedback.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (feedbackOk) StatusSafe else MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(12.dp),
+                            )
                         }
                     }
 
@@ -246,9 +324,15 @@ private fun LockOverlayScreen(
                                             requestedMinutes = 15L,
                                             reason = "Asked from paused screen",
                                         )
-                                        feedback = if (res.isSuccess) "Sent +15 min request to your parent."
-                                        else "Could not send request right now."
+                                        if (res.isSuccess) {
+                                            feedbackOk = true
+                                            feedback = "Sent +15 min request! Waiting for parent approval…"
+                                        } else {
+                                            feedbackOk = false
+                                            feedback = "Could not send request. Check internet."
+                                        }
                                     } else {
+                                        feedbackOk = false
                                         feedback = "Waiting for parent connection."
                                     }
                                 }
@@ -291,8 +375,13 @@ private fun LockOverlayScreen(
                                             longitude = fix?.longitude,
                                             label = fix?.label,
                                         )
-                                        feedback = if (res.isSuccess) "SOS emergency alert sent to parent!"
-                                        else "Could not send SOS. Please call directly."
+                                        if (res.isSuccess) {
+                                            feedbackOk = true
+                                            feedback = "SOS emergency alert sent to your parent!"
+                                        } else {
+                                            feedbackOk = false
+                                            feedback = "Could not send SOS. Please call directly."
+                                        }
                                     }
                                 }
                                 isBusy = false
@@ -311,13 +400,29 @@ private fun LockOverlayScreen(
                         Text("SOS Emergency Alert", fontWeight = FontWeight.Bold)
                     }
 
-                    feedback?.let { msg ->
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            textAlign = TextAlign.Center,
-                        )
+                    TextButton(
+                        onClick = onOpenSafeNest,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("lock_overlay_back_button"),
+                    ) {
+                        Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open SafeNest Status")
+                    }
+
+                    if (!adminActive) {
+                        TextButton(
+                            onClick = onRequestEnableAdmin,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("lock_overlay_enable_admin_button"),
+                        ) {
+                            Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Enable Device Admin Lock (Optional)")
+                        }
                     }
                 }
             }

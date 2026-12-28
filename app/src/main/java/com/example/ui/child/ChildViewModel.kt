@@ -124,6 +124,8 @@ class ChildViewModel(
 
     private var syncJob: Job? = null
     private var lastKnownLockReason: String? = null
+    private var lastKnownManualLocked: Boolean = false
+    private var firstPolicySnapshotSeen: Boolean = false
     private var hasConfirmedRemoteDevice = false
     private val seenScreenRequestIds = mutableSetOf<String>()
     private var screenReqSeeded = false
@@ -306,6 +308,8 @@ class ChildViewModel(
                             // Parent deleted/unpaired this child device (or doc no longer exists)
                             hasConfirmedRemoteDevice = false
                             lastKnownLockReason = null
+                            lastKnownManualLocked = false
+                            firstPolicySnapshotSeen = false
                             if (networkMonitor.isCurrentlyOnline()) {
                                 repository.clearUserFamilyId()
                             }
@@ -332,8 +336,12 @@ class ChildViewModel(
                             saveOfflinePolicy(familyId, device)
                             prefs.savePairing(familyId, device.parentUid, device.childName)
                             val wasReason = lastKnownLockReason
+                            val wasManual = lastKnownManualLocked
+                            val isInitial = !firstPolicySnapshotSeen
+                            firstPolicySnapshotSeen = true
                             val nowReason = device.effectiveLockReason
                             lastKnownLockReason = nowReason
+                            lastKnownManualLocked = device.locked
                             _uiState.update {
                                 it.copy(
                                     isPaired = true,
@@ -342,7 +350,7 @@ class ChildViewModel(
                                     childName = device.childName,
                                 )
                             }
-                            if (nowReason != null && wasReason == null) {
+                            if (nowReason != null && !isInitial && (wasReason == null || (device.locked && !wasManual))) {
                                 NotificationHelper.postAlert(
                                     context = appContext,
                                     title = "Phone Paused",
@@ -350,8 +358,12 @@ class ChildViewModel(
                                     tagKey = "child_lock_state",
                                     urgent = true,
                                 )
-                                DevicePolicyHelper.lockDeviceIfAllowed(appContext)
-                                LockOverlayActivity.show(appContext, nowReason)
+                                if (!LockOverlayActivity.isSnoozed()) {
+                                    LockOverlayActivity.show(appContext, nowReason)
+                                }
+                                if (device.locked && !wasManual) {
+                                    DevicePolicyHelper.lockDeviceIfAllowed(appContext)
+                                }
                             } else if (nowReason == null && wasReason != null) {
                                 NotificationHelper.postAlert(
                                     context = appContext,
@@ -496,7 +508,6 @@ class ChildViewModel(
     }
 
     fun refreshDeviceState() {
-        val wasAdmin = _uiState.value.deviceAdminActive
         val admin = DevicePolicyHelper.isAdminActive(appContext)
         val owner = DevicePolicyHelper.isDeviceOwner(appContext)
         val locPerm = LocationTracker.hasLocationPermission(appContext)
@@ -510,13 +521,6 @@ class ChildViewModel(
                 hasLocationPermission = locPerm,
                 hasUsageAccess = usagePerm,
             )
-        }
-        val activeReason = _uiState.value.effectiveLockReason
-        if (_uiState.value.isPaired && activeReason != null) {
-            LockOverlayActivity.show(appContext, activeReason)
-            if (admin && !wasAdmin) {
-                DevicePolicyHelper.lockDeviceIfAllowed(appContext)
-            }
         }
         if (hasConfirmedRemoteDevice && _uiState.value.isPaired && networkMonitor.isCurrentlyOnline()) {
             syncTelemetryOnly()
@@ -833,6 +837,8 @@ class ChildViewModel(
             if (result.isSuccess) {
                 hasConfirmedRemoteDevice = false
                 lastKnownLockReason = null
+                lastKnownManualLocked = false
+                firstPolicySnapshotSeen = false
                 syncJob?.cancel()
                 clearLocalChildState()
                 _uiState.update {
@@ -859,6 +865,8 @@ class ChildViewModel(
                 if (fsCode == FirebaseFirestoreException.Code.NOT_FOUND) {
                     hasConfirmedRemoteDevice = false
                     lastKnownLockReason = null
+                    lastKnownManualLocked = false
+                    firstPolicySnapshotSeen = false
                     syncJob?.cancel()
                     repository.clearUserFamilyId()
                     clearLocalChildState()

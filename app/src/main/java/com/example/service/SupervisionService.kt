@@ -20,7 +20,6 @@ import com.example.R
 import com.example.data.local.DevicePrefs
 import com.example.data.local.OfflinePolicyEntity
 import com.example.data.local.SafeNestDatabase
-import com.example.data.model.BedtimeHelper
 import com.example.data.model.ChildDevice
 import com.example.device.DevicePolicyHelper
 import com.example.device.LocationTracker
@@ -42,28 +41,18 @@ import kotlinx.coroutines.launch
 
 /**
  * Visible foreground service keeping a permanent, non-dismissible notification on the
- * child phone stating that SafeNest family supervision is active. Also maintains a live
- * Firestore policy listener and screen-unlock receiver so parent locks, bedtime, School Mode,
- * and daily limits keep enforcing even when the SafeNest UI is in the background or offline.
+ * child phone stating that SafeNest family supervision is active. Maintains a live
+ * Firestore policy listener to update notifications, show the transparent Pause screen
+ * on state transitions, and trigger a one-time Device Admin lock when Parent explicitly
+ * locks the phone — without causing black-screen re-lock loops.
  */
 class SupervisionService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var policyListener: ListenerRegistration? = null
     private var listeningKey: String? = null
-    private var screenReceiverRegistered = false
     private var lastLockReason: String? = null
-    private var lastLockTimestampMillis: Long = 0L
-
-    private val screenUnlockReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val action = intent?.action ?: return
-            if (action == Intent.ACTION_USER_PRESENT || action == Intent.ACTION_SCREEN_ON) {
-                serviceScope.launch {
-                    enforceCachedPolicyFromRoom(triggerHardwareLock = action == Intent.ACTION_USER_PRESENT)
-                }
-            }
-        }
-    }
+    private var lastManualLocked: Boolean = false
+    private var firstSnapshotHandled: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,7 +60,6 @@ class SupervisionService : Service() {
         super.onCreate()
         createChannel(this)
         NotificationHelper.ensureAlertsChannel(this)
-        registerScreenReceiver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -93,10 +81,6 @@ class SupervisionService : Service() {
 
     override fun onDestroy() {
         cleanupListener()
-        if (screenReceiverRegistered) {
-            runCatching { unregisterReceiver(screenUnlockReceiver) }
-            screenReceiverRegistered = false
-        }
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -107,16 +91,10 @@ class SupervisionService : Service() {
                 val hasLoc = LocationTracker.hasLocationPermission(this)
                 val type = if (hasLoc && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                } else {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                } else {
-                    0
                 }
-                if (type != 0) {
-                    startForeground(NOTIFICATION_ID, notification, type)
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
+                startForeground(NOTIFICATION_ID, notification, type)
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
@@ -124,24 +102,6 @@ class SupervisionService : Service() {
             Log.w(TAG, "Foreground start fallback to ongoing notification: ${e.message}")
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(NOTIFICATION_ID, notification)
-        }
-    }
-
-    private fun registerScreenReceiver() {
-        if (screenReceiverRegistered) return
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_USER_PRESENT)
-            addAction(Intent.ACTION_SCREEN_ON)
-        }
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(screenUnlockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                registerReceiver(screenUnlockReceiver, filter)
-            }
-            screenReceiverRegistered = true
-        }.onFailure {
-            Log.w(TAG, "Could not register screen receiver: ${it.message}")
         }
     }
 
@@ -156,6 +116,7 @@ class SupervisionService : Service() {
 
             cleanupListener()
             listeningKey = key
+            firstSnapshotHandled = false
             val db = FirebaseFirestore.getInstance(getString(R.string.firestore_database_id))
             policyListener = db.collection("families").document(familyId)
                 .collection("children").document(uid)
@@ -167,6 +128,7 @@ class SupervisionService : Service() {
                     if (snap == null || !snap.exists()) {
                         serviceScope.launch {
                             lastLockReason = null
+                            lastManualLocked = false
                             LockOverlayActivity.dismiss(applicationContext)
                         }
                         return@addSnapshotListener
@@ -208,7 +170,11 @@ class SupervisionService : Service() {
 
         val reason = device.effectiveLockReason
         val wasReason = lastLockReason
+        val wasManual = lastManualLocked
+        val isInitial = !firstSnapshotHandled
+        firstSnapshotHandled = true
         lastLockReason = reason
+        lastManualLocked = device.locked
 
         val nm = getSystemService(NotificationManager::class.java)
         val bannerBody = if (reason != null) {
@@ -219,8 +185,11 @@ class SupervisionService : Service() {
         nm?.notify(NOTIFICATION_ID, buildNotification(this, bannerBody))
 
         if (reason != null) {
-            val transitionedToLocked = wasReason == null
-            if (transitionedToLocked) {
+            // Only notify/lock/pop overlay on real state transitions (not on telemetry updates
+            // or initial service start, preventing surprise black-screen loops).
+            val becamePaused = !isInitial && wasReason == null
+            val manualJustLocked = !isInitial && device.locked && !wasManual
+            if (becamePaused || manualJustLocked) {
                 NotificationHelper.postAlert(
                     context = applicationContext,
                     title = "Phone Paused",
@@ -228,10 +197,13 @@ class SupervisionService : Service() {
                     tagKey = "child_lock_state",
                     urgent = true,
                 )
-                DevicePolicyHelper.lockDeviceIfAllowed(applicationContext)
-                lastLockTimestampMillis = System.currentTimeMillis()
+                if (!LockOverlayActivity.isSnoozed()) {
+                    LockOverlayActivity.show(applicationContext, reason)
+                }
+                if (manualJustLocked) {
+                    DevicePolicyHelper.lockDeviceIfAllowed(applicationContext)
+                }
             }
-            LockOverlayActivity.show(applicationContext, reason)
         } else if (wasReason != null) {
             NotificationHelper.postAlert(
                 context = applicationContext,
@@ -244,48 +216,11 @@ class SupervisionService : Service() {
         }
     }
 
-    private suspend fun enforceCachedPolicyFromRoom(triggerHardwareLock: Boolean) {
-        if (FirebaseApp.getApps(this).isEmpty()) return
-        val uid = Firebase.auth.currentUser?.uid ?: return
-        val dao = SafeNestDatabase.getInstance(applicationContext).supervisionDao()
-        val cached = dao.getPolicy(uid) ?: return
-        val decryptedReason = CryptoHelper.decrypt(cached.encryptedLockReason)
-        val reason = when {
-            cached.locked -> decryptedReason.ifBlank { "Paused by parent" }
-            BedtimeHelper.isNowInBedtime(
-                cached.bedtimeEnabled,
-                cached.bedtimeStartHour,
-                cached.bedtimeStartMinute,
-                cached.bedtimeEndHour,
-                cached.bedtimeEndMinute,
-            ) -> "Bedtime schedule (${BedtimeHelper.formatWindow(cached.bedtimeStartHour, cached.bedtimeStartMinute, cached.bedtimeEndHour, cached.bedtimeEndMinute)})"
-            BedtimeHelper.isNowInBedtime(
-                cached.schoolModeEnabled,
-                cached.schoolStartHour,
-                cached.schoolStartMinute,
-                cached.schoolEndHour,
-                cached.schoolEndMinute,
-            ) -> "School Mode (${BedtimeHelper.formatWindow(cached.schoolStartHour, cached.schoolStartMinute, cached.schoolEndHour, cached.schoolEndMinute)})"
-            cached.dailyLimitMinutes > 0L && cached.usedTodayMinutes >= cached.dailyLimitMinutes ->
-                "Daily screen-time limit reached (${cached.dailyLimitMinutes} min)"
-            else -> null
-        }
-
-        if (reason != null) {
-            LockOverlayActivity.show(applicationContext, reason)
-            val now = System.currentTimeMillis()
-            if (triggerHardwareLock && now - lastLockTimestampMillis > 10_000L) {
-                if (DevicePolicyHelper.lockDeviceIfAllowed(applicationContext)) {
-                    lastLockTimestampMillis = now
-                }
-            }
-        }
-    }
-
     private fun cleanupListener() {
         policyListener?.remove()
         policyListener = null
         listeningKey = null
+        firstSnapshotHandled = false
     }
 
     companion object {
