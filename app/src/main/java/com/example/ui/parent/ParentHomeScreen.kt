@@ -146,6 +146,7 @@ fun ParentHomeScreen(
     hasParentPin: Boolean = false,
     onLanguageChange: (String) -> Unit = {},
     onSetPin: (String?) -> Unit = {},
+    onOpenDeveloperAdmin: () -> Unit = {},
     onSwitchRole: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -313,6 +314,7 @@ fun ParentHomeScreen(
                             strings = strings,
                             onSelectChild = viewModel::selectChild,
                             onToggleAppBlocked = viewModel::toggleAppBlocked,
+                            onQuickBlockApp = viewModel::quickBlockPopularApp,
                             onSetAppDailyLimit = viewModel::setAppDailyLimit,
                             onRequestPasswordReset = viewModel::requestPasswordReset,
                         )
@@ -339,7 +341,16 @@ fun ParentHomeScreen(
                             languageCode = languageCode,
                             hasParentPin = hasParentPin,
                             onLanguageChange = onLanguageChange,
-                            onSetPin = onSetPin,
+                            onSetPin = { pin ->
+                                onSetPin(pin)
+                                if (pin.isNullOrBlank()) {
+                                    viewModel.syncParentPinHashToChildren(null, null)
+                                } else {
+                                    val (hash, salt) = com.example.data.local.DevicePrefs.hashPinWithNewSalt(pin)
+                                    viewModel.syncParentPinHashToChildren(hash, salt)
+                                }
+                            },
+                            onOpenDeveloperAdmin = onOpenDeveloperAdmin,
                         )
                     }
                 }

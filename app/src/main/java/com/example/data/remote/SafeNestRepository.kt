@@ -1037,6 +1037,103 @@ class SafeNestRepository(
         }
     }
 
+    /**
+     * Allows the Parent to block or allow a popular app (TikTok, YouTube, PUBG, etc.)
+     * directly from the Parent dashboard even before the Child phone runs UsageStats sync.
+     */
+    suspend fun quickSetAppBlocked(
+        familyId: String,
+        child: ChildDevice,
+        packageName: String,
+        appLabel: String,
+        blocked: Boolean,
+    ): Result<Unit> {
+        val docId = AppRule.toSafeDocId(packageName)
+        val path = "families/$familyId/children/${child.childUid}/appRules/$docId"
+        return try {
+            val parentUid = requireUserId()
+            val ref = db.collection("families").document(familyId)
+                .collection("children").document(child.childUid)
+                .collection("appRules").document(docId)
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "blocked" to blocked,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "parentUid" to parentUid,
+                        "childUid" to child.childUid,
+                        "memberUids" to listOf(parentUid, child.childUid),
+                        "packageName" to packageName.take(160),
+                        "appLabel" to appLabel.take(80),
+                        "usageMinutesToday" to 0L,
+                        "blocked" to blocked,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            createAlertInternal(
+                familyId = familyId,
+                childUid = child.childUid,
+                parentUid = parentUid,
+                type = AlertType.APP_BLOCKED,
+                title = if (blocked) "Blocked $appLabel" else "Allowed $appLabel",
+                message = if (blocked) "$appLabel was blocked by parent. Enforced on ${child.childName}'s phone."
+                else "$appLabel is allowed again on ${child.childName}'s phone.",
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Syncs a salted SHA-256 hash of the Parent Security PIN (never plaintext) to the
+     * child document so the child cannot unpair, switch role, sign out, or bypass lock.
+     */
+    suspend fun syncParentPinHash(
+        familyId: String,
+        childUid: String,
+        pinHash: String?,
+        pinSalt: String?,
+    ): Result<Unit> {
+        val path = "families/$familyId/children/$childUid"
+        return try {
+            requireUserId()
+            val payload = if (pinHash.isNullOrBlank() || pinSalt.isNullOrBlank()) {
+                mapOf(
+                    "parentPinHash" to FieldValue.delete(),
+                    "parentPinSalt" to FieldValue.delete(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            } else {
+                mapOf(
+                    "parentPinHash" to pinHash,
+                    "parentPinSalt" to pinSalt,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            }
+            db.collection("families").document(familyId)
+                .collection("children").document(childUid)
+                .update(payload)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Device Owner Password Reset Actions ---
 
     fun observeSecurityActions(familyId: String, childUid: String, currentUid: String): Flow<List<SecurityAction>> = flow {

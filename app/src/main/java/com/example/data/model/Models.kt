@@ -134,10 +134,24 @@ data class ChildDevice(
     val lastAccuracyMeters: Double? = null,
     val lastLocationLabel: String? = null,
     val resetTokenReady: Boolean = false,
+    val parentPinHash: String? = null,
+    val parentPinSalt: String? = null,
     @ServerTimestamp val lastSeenAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    val hasSyncedParentPin: Boolean
+        get() = !parentPinHash.isNullOrBlank() && !parentPinSalt.isNullOrBlank()
+
+    fun verifyParentPin(pin: String): Boolean {
+        val h = parentPinHash?.takeIf { it.isNotBlank() } ?: return true
+        val s = parentPinSalt?.takeIf { it.isNotBlank() } ?: return true
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val candidate = digest.digest("$s:${pin.trim()}".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return java.security.MessageDigest.isEqual(h.toByteArray(), candidate.toByteArray())
+    }
+
     val isInBedtimeWindow: Boolean
         get() = BedtimeHelper.isNowInBedtime(
             enabled = bedtimeEnabled,

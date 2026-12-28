@@ -91,6 +91,8 @@ service cloud.firestore {
              (!('schoolStartMinute' in data) || (data.schoolStartMinute is int && data.schoolStartMinute >= 0 && data.schoolStartMinute <= 59)) &&
              (!('schoolEndHour' in data) || (data.schoolEndHour is int && data.schoolEndHour >= 0 && data.schoolEndHour <= 23)) &&
              (!('schoolEndMinute' in data) || (data.schoolEndMinute is int && data.schoolEndMinute >= 0 && data.schoolEndMinute <= 59)) &&
+             (!('parentPinHash' in data) || (data.parentPinHash is string && data.parentPinHash.size() <= 128)) &&
+             (!('parentPinSalt' in data) || (data.parentPinSalt is string && data.parentPinSalt.size() <= 64)) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -310,7 +312,8 @@ service cloud.firestore {
                                'bedtimeEnabled', 'bedtimeStartHour', 'bedtimeStartMinute',
                                'bedtimeEndHour', 'bedtimeEndMinute', 'locationSharingEnabled',
                                'schoolModeEnabled', 'schoolStartHour', 'schoolStartMinute',
-                               'schoolEndHour', 'schoolEndMinute', 'updatedAt'
+                               'schoolEndHour', 'schoolEndMinute',
+                               'parentPinHash', 'parentPinSalt', 'updatedAt'
                              ])) ||
                            (request.auth.uid == existing().childUid &&
                              incoming().diff(existing()).affectedKeys().hasOnly([

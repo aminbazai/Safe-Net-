@@ -492,6 +492,14 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Developed by Muhammad Amin Khan · aminbazai118@gmail.com",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("auth_developer_credit"),
+            )
             Spacer(Modifier.height(12.dp))
         }
     }

@@ -66,10 +66,13 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.SafeNestStrings
+import com.example.ui.admin.DeveloperCreditCard
 import com.example.ui.theme.StatusSafe
 import com.example.ui.theme.StatusSafeContainer
 import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.StatusWarningContainer
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 
 @Composable
 fun ParentPairingTab(
@@ -247,8 +250,10 @@ fun ParentRoadmapTab(
     hasParentPin: Boolean = false,
     onLanguageChange: (String) -> Unit = {},
     onSetPin: (String?) -> Unit = {},
+    onOpenDeveloperAdmin: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val currentEmail = remember { Firebase.auth.currentUser?.email }
     var showPinDialog by remember { mutableStateOf(false) }
     var notifGranted by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
     val sha1 = remember(context) { readApkSigningFingerprint(context, "SHA-1") }
@@ -626,6 +631,12 @@ fun ParentRoadmapTab(
                     )
                 }
             }
+        }
+        item {
+            DeveloperCreditCard(
+                currentEmail = currentEmail,
+                onOpenAdminPanel = onOpenDeveloperAdmin,
+            )
         }
     }
 

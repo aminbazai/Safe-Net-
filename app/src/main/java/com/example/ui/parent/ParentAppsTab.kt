@@ -66,6 +66,7 @@ fun ParentAppsTab(
     strings: SafeNestStrings = AppStrings.english,
     onSelectChild: (String) -> Unit,
     onToggleAppBlocked: (ChildDevice, AppRule, Boolean) -> Unit,
+    onQuickBlockApp: (ChildDevice, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onSetAppDailyLimit: (ChildDevice, AppRule, Long) -> Unit = { _, _, _ -> },
     onRequestPasswordReset: (ChildDevice, String) -> Unit,
 ) {
@@ -177,6 +178,63 @@ fun ParentAppsTab(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Quick Block Popular Apps (works even before UsageStats sync)
+        item {
+            val popularApps = remember {
+                listOf(
+                    "com.zhiliaoapp.musically" to "TikTok",
+                    "com.google.android.youtube" to "YouTube",
+                    "com.tencent.ig" to "PUBG Mobile",
+                    "com.dts.freefireth" to "Free Fire",
+                    "com.instagram.android" to "Instagram",
+                    "com.snapchat.android" to "Snapchat",
+                    "com.roblox.client" to "Roblox",
+                )
+            }
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(18.dp),
+                ) {
+                    SectionHeader(
+                        title = "Quick Block Popular Apps",
+                        subtitle = "Tap to block or allow immediately across Wi-Fi & mobile data",
+                        trailing = {
+                            Icon(Icons.Filled.Block, contentDescription = null, tint = StatusLocked)
+                        },
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        popularApps.forEach { (pkg, label) ->
+                            val existing = state.appRules.firstOrNull { it.packageName == pkg }
+                            val isBlocked = existing?.blocked == true
+                            FilterChip(
+                                selected = isBlocked,
+                                onClick = { onQuickBlockApp(child, pkg, label, !isBlocked) },
+                                label = { Text(if (isBlocked) "Blocked: $label" else label) },
+                                leadingIcon = if (isBlocked) {
+                                    { Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(16.dp), tint = StatusLocked) }
+                                } else null,
+                                modifier = Modifier.testTag("quick_block_${AppRule.toSafeDocId(pkg)}"),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Tip: Blocked apps sync instantly to ${child.childName}'s phone. For hard OS-level app suspension, enable Device Owner mode.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

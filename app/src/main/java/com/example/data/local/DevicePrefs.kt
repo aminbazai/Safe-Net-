@@ -98,13 +98,30 @@ class DevicePrefs(private val context: Context) {
                 prefs.remove(keyParentPinHash)
                 prefs.remove(keyParentPinSalt)
             } else {
-                val saltBytes = ByteArray(16)
-                SecureRandom().nextBytes(saltBytes)
-                val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
-                prefs[keyParentPinSalt] = saltHex
-                prefs[keyParentPinHash] = hashPin(clean, saltHex)
+                val (hash, salt) = hashPinWithNewSalt(clean)
+                prefs[keyParentPinSalt] = salt
+                prefs[keyParentPinHash] = hash
             }
         }
+    }
+
+    suspend fun saveSyncedParentPinHash(hash: String?, salt: String?) {
+        context.safeNestDataStore.edit { prefs ->
+            if (hash.isNullOrBlank() || salt.isNullOrBlank()) {
+                prefs.remove(keyParentPinHash)
+                prefs.remove(keyParentPinSalt)
+            } else {
+                prefs[keyParentPinHash] = hash
+                prefs[keyParentPinSalt] = salt
+            }
+        }
+    }
+
+    suspend fun getPinHashPair(): Pair<String?, String?> {
+        val prefs = context.safeNestDataStore.data.first()
+        val h = prefs[keyParentPinHash]?.takeIf { it.isNotBlank() }
+        val s = prefs[keyParentPinSalt]?.takeIf { it.isNotBlank() }
+        return h to s
     }
 
     suspend fun verifyParentPin(pin: String): Boolean {
@@ -112,8 +129,7 @@ class DevicePrefs(private val context: Context) {
         val storedHash = prefs[keyParentPinHash].orEmpty()
         val storedSalt = prefs[keyParentPinSalt].orEmpty()
         if (storedHash.isBlank() || storedSalt.isBlank()) return true
-        val candidate = hashPin(pin.trim(), storedSalt)
-        return MessageDigest.isEqual(storedHash.toByteArray(), candidate.toByteArray())
+        return verifyPinHash(pin, storedHash, storedSalt)
     }
 
     suspend fun setLanguageCode(code: String) {
@@ -129,12 +145,27 @@ class DevicePrefs(private val context: Context) {
         }
     }
 
-    private fun hashPin(pin: String, salt: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val bytes = digest.digest("$salt:$pin".toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
-
     private fun currentDateKey(): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    companion object {
+        fun hashPinWithNewSalt(pin: String): Pair<String, String> {
+            val saltBytes = ByteArray(16)
+            SecureRandom().nextBytes(saltBytes)
+            val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
+            return hashPin(pin.trim(), saltHex) to saltHex
+        }
+
+        fun hashPin(pin: String, salt: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val bytes = digest.digest("$salt:$pin".toByteArray(Charsets.UTF_8))
+            return bytes.joinToString("") { "%02x".format(it) }
+        }
+
+        fun verifyPinHash(pin: String, storedHash: String, storedSalt: String): Boolean {
+            if (storedHash.isBlank() || storedSalt.isBlank()) return true
+            val candidate = hashPin(pin.trim(), storedSalt)
+            return MessageDigest.isEqual(storedHash.toByteArray(), candidate.toByteArray())
+        }
+    }
 }

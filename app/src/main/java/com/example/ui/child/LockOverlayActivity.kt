@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -65,6 +66,7 @@ import com.example.data.model.ChildDevice
 import com.example.data.remote.SafeNestRepository
 import com.example.device.DevicePolicyHelper
 import com.example.device.LocationTracker
+import com.example.ui.components.ParentPinDialog
 import com.example.ui.theme.SafeNestTheme
 import com.example.ui.theme.StatusLocked
 import com.example.ui.theme.StatusLockedContainer
@@ -94,10 +96,27 @@ class LockOverlayActivity : ComponentActivity() {
     }
 
     private var reasonState = mutableStateOf("Paused by parent")
+    private var manualLockedState = mutableStateOf(false)
+    private var pinRequiredState = mutableStateOf(false)
+    private var pinHashState = mutableStateOf<String?>(null)
+    private var pinSaltState = mutableStateOf<String?>(null)
     private var liveListener: ListenerRegistration? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+            )
+        }
+        if (DevicePolicyHelper.isEmulator()) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         enableEdgeToEdge()
         reasonState.value = intent?.getStringExtra(EXTRA_REASON).orEmpty().ifBlank { "Paused by parent" }
 
@@ -116,9 +135,16 @@ class LockOverlayActivity : ComponentActivity() {
                 DisposableEffect(Unit) {
                     var registration: ListenerRegistration? = null
                     scope.launch {
+                        val prefs = DevicePrefs(context)
+                        val (localHash, localSalt) = prefs.getPinHashPair()
+                        if (!localHash.isNullOrBlank() && !localSalt.isNullOrBlank()) {
+                            pinHashState.value = localHash
+                            pinSaltState.value = localSalt
+                            pinRequiredState.value = true
+                        }
                         if (FirebaseApp.getApps(context).isNotEmpty()) {
                             val uid = Firebase.auth.currentUser?.uid
-                            val session = DevicePrefs(context).sessionFlow.first()
+                            val session = prefs.sessionFlow.first()
                             val familyId = session.familyId
                             if (!uid.isNullOrBlank() && !familyId.isNullOrBlank()) {
                                 val db = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
@@ -138,6 +164,12 @@ class LockOverlayActivity : ComponentActivity() {
                                             finish()
                                         } else {
                                             reasonState.value = liveReason
+                                            manualLockedState.value = dev.locked
+                                            if (dev.hasSyncedParentPin) {
+                                                pinHashState.value = dev.parentPinHash
+                                                pinSaltState.value = dev.parentPinSalt
+                                                pinRequiredState.value = true
+                                            }
                                         }
                                     }
                                 liveListener = registration
@@ -152,6 +184,17 @@ class LockOverlayActivity : ComponentActivity() {
 
                 LockOverlayScreen(
                     reason = reasonState.value,
+                    isManualLock = manualLockedState.value,
+                    pinRequired = pinRequiredState.value,
+                    verifyPin = { entered ->
+                        val h = pinHashState.value
+                        val s = pinSaltState.value
+                        if (!h.isNullOrBlank() && !s.isNullOrBlank()) {
+                            DevicePrefs.verifyPinHash(entered, h, s)
+                        } else {
+                            true
+                        }
+                    },
                     onRequestEnableAdmin = {
                         runCatching { startActivity(DevicePolicyHelper.buildEnableAdminIntent(this)) }
                     },
@@ -222,6 +265,9 @@ class LockOverlayActivity : ComponentActivity() {
 @Composable
 private fun LockOverlayScreen(
     reason: String,
+    isManualLock: Boolean,
+    pinRequired: Boolean,
+    verifyPin: (String) -> Boolean,
     onRequestEnableAdmin: () -> Unit,
     onOpenSafeNest: () -> Unit,
 ) {
@@ -230,10 +276,20 @@ private fun LockOverlayScreen(
     var feedback by remember { mutableStateOf<String?>(null) }
     var feedbackOk by remember { mutableStateOf(true) }
     var isBusy by remember { mutableStateOf(false) }
+    var showPinDialog by remember { mutableStateOf(false) }
+    var pinError by remember { mutableStateOf<String?>(null) }
     val adminActive = remember { DevicePolicyHelper.isAdminActive(context) }
+    val requirePinToLeave = isManualLock && pinRequired
 
-    // Allow Back to return cleanly to the main SafeNest status screen (never trap user)
-    BackHandler { onOpenSafeNest() }
+    // When Parent manually locks the phone with a PIN set, Back asks for the Parent PIN.
+    BackHandler {
+        if (requirePinToLeave) {
+            pinError = null
+            showPinDialog = true
+        } else {
+            onOpenSafeNest()
+        }
+    }
 
     Surface(
         color = StatusLockedContainer,
@@ -401,15 +457,26 @@ private fun LockOverlayScreen(
                     }
 
                     TextButton(
-                        onClick = onOpenSafeNest,
+                        onClick = {
+                            if (requirePinToLeave) {
+                                pinError = null
+                                showPinDialog = true
+                            } else {
+                                onOpenSafeNest()
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("lock_overlay_back_button"),
                     ) {
-                        Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(
+                            imageVector = if (requirePinToLeave) Icons.Filled.Lock else Icons.Filled.Home,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("Open SafeNest Status")
+                        Text(if (requirePinToLeave) "Parent Unlock (PIN)" else "Open SafeNest Status")
                     }
 
                     if (!adminActive) {
@@ -427,5 +494,28 @@ private fun LockOverlayScreen(
                 }
             }
         }
+    }
+
+    if (showPinDialog) {
+        ParentPinDialog(
+            title = "Parent Unlock PIN",
+            prompt = "Enter your 4-digit Parent Security PIN to open SafeNest settings.",
+            confirmLabel = "Unlock",
+            cancelLabel = "Cancel",
+            errorText = pinError,
+            onDismiss = {
+                showPinDialog = false
+                pinError = null
+            },
+            onSubmit = { entered ->
+                if (verifyPin(entered)) {
+                    showPinDialog = false
+                    pinError = null
+                    onOpenSafeNest()
+                } else {
+                    pinError = "Incorrect Parent PIN."
+                }
+            },
+        )
     }
 }

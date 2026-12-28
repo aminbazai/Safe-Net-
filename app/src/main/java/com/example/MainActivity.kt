@@ -1,6 +1,9 @@
 package com.example
 
+import android.app.KeyguardManager
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -51,8 +54,10 @@ import com.example.data.local.SafeNestDatabase
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
 import com.example.data.remote.SafeNestRepository
+import com.example.device.DevicePolicyHelper
 import com.example.device.NetworkMonitor
 import com.example.service.SupervisionService
+import com.example.ui.admin.DeveloperAdminScreen
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutSafely
 import com.example.ui.child.ChildHomeScreen
@@ -76,6 +81,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        wakeScreenIfNeeded()
         enableEdgeToEdge()
         setContent {
             SafeNestTheme {
@@ -84,6 +90,27 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun wakeScreenIfNeeded() {
+        if (!DevicePolicyHelper.isEmulator()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
+            )
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val km = getSystemService(KeyguardManager::class.java)
+            if (km?.isKeyguardLocked == true) {
+                runCatching { km.requestDismissKeyguard(this, null) }
+            }
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 }
 
@@ -192,7 +219,9 @@ private fun AuthenticatedHost(
     var isSavingRole by remember { mutableStateOf(false) }
     var roleError by remember { mutableStateOf<String?>(null) }
     var forceRolePicker by remember { mutableStateOf(false) }
+    var showDeveloperAdmin by remember { mutableStateOf(false) }
     var showPinGate by remember { mutableStateOf(false) }
+    var pinGateAction by remember { mutableStateOf<String?>(null) }
     var pinGateError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(userId) {
@@ -226,6 +255,10 @@ private fun AuthenticatedHost(
     }
 
     when {
+        showDeveloperAdmin -> {
+            DeveloperAdminScreen(onBack = { showDeveloperAdmin = false })
+        }
+
         localSession == null || (!profileLoaded && activeRole == null) -> {
             Column(
                 verticalArrangement = Arrangement.Center,
@@ -289,6 +322,7 @@ private fun AuthenticatedHost(
                 hasParentPin = localSession?.hasParentPin ?: false,
                 onLanguageChange = { code -> scope.launch { prefs.setLanguageCode(code) } },
                 onSetPin = { pin -> scope.launch { prefs.setParentPin(pin) } },
+                onOpenDeveloperAdmin = { showDeveloperAdmin = true },
                 onSwitchRole = { forceRolePicker = true },
                 onSignOut = doSignOut,
             )
@@ -319,15 +353,27 @@ private fun AuthenticatedHost(
             ChildHomeScreen(
                 viewModel = childVm,
                 languageCode = localSession?.languageCode ?: "en",
+                hasParentPin = localSession?.hasParentPin ?: false,
+                onOpenDeveloperAdmin = { showDeveloperAdmin = true },
+                onVerifyParentPin = { entered -> prefs.verifyParentPin(entered) },
                 onSwitchRole = {
                     if (localSession?.hasParentPin == true) {
                         pinGateError = null
+                        pinGateAction = "SWITCH_ROLE"
                         showPinGate = true
                     } else {
                         forceRolePicker = true
                     }
                 },
-                onSignOut = doSignOut,
+                onSignOut = {
+                    if (localSession?.hasParentPin == true) {
+                        pinGateError = null
+                        pinGateAction = "SIGN_OUT"
+                        showPinGate = true
+                    } else {
+                        doSignOut()
+                    }
+                },
             )
         }
     }
@@ -342,15 +388,19 @@ private fun AuthenticatedHost(
             errorText = pinGateError,
             onDismiss = {
                 showPinGate = false
+                pinGateAction = null
                 pinGateError = null
             },
             onSubmit = { entered ->
                 scope.launch {
                     val ok = prefs.verifyParentPin(entered)
                     if (ok) {
+                        val action = pinGateAction
                         showPinGate = false
+                        pinGateAction = null
                         pinGateError = null
-                        forceRolePicker = true
+                        if (action == "SIGN_OUT") doSignOut()
+                        else forceRolePicker = true
                     } else {
                         pinGateError = strings.wrongPinError
                     }

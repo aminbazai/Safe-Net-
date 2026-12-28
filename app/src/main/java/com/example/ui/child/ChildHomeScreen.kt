@@ -105,10 +105,15 @@ import com.example.data.model.BedtimeHelper
 import com.example.device.AppUsageHelper
 import com.example.device.DevicePolicyHelper
 import com.example.device.QrScannerCameraPreview
+import com.example.ui.admin.DeveloperCreditCard
+import com.example.ui.components.ParentPinDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.SafeNestStrings
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 import com.example.ui.theme.StatusLocked
 import com.example.ui.theme.StatusLockedContainer
 import com.example.ui.theme.StatusSafe
@@ -126,6 +131,9 @@ private enum class ChildTab(val label: String) {
 fun ChildHomeScreen(
     viewModel: ChildViewModel,
     languageCode: String = "en",
+    hasParentPin: Boolean = false,
+    onOpenDeveloperAdmin: () -> Unit = {},
+    onVerifyParentPin: suspend (String) -> Boolean = { true },
     onSwitchRole: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -134,6 +142,7 @@ fun ChildHomeScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val strings = remember(languageCode) { AppStrings.forCode(languageCode) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val pinRequired = hasParentPin || state.device?.hasSyncedParentPin == true
     var activeTab by remember { mutableStateOf(ChildTab.STATUS) }
     var pendingScreenReqId by remember { mutableStateOf<String?>(null) }
 
@@ -172,10 +181,14 @@ fun ChildHomeScreen(
         viewModel.checkInLocationNow()
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, state.device?.locked, state.device?.effectiveLockReason) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshDeviceState()
+                val dev = state.device
+                if (dev?.locked == true && !LockOverlayActivity.isSnoozed()) {
+                    LockOverlayActivity.show(context, dev.effectiveLockReason ?: "Paused by parent")
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -286,11 +299,14 @@ fun ChildHomeScreen(
                 activeTab == ChildTab.TRANSPARENCY -> ChildTransparencyTab(
                     childName = state.childName,
                     isDeviceOwner = state.isDeviceOwner,
+                    onOpenDeveloperAdmin = onOpenDeveloperAdmin,
                 )
 
                 else -> ChildStatusTab(
                     state = state,
                     strings = strings,
+                    pinRequired = pinRequired,
+                    onVerifyParentPin = onVerifyParentPin,
                     onRequestNotif = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -536,6 +552,8 @@ private fun ChildPairingView(
 private fun ChildStatusTab(
     state: ChildUiState,
     strings: SafeNestStrings,
+    pinRequired: Boolean = false,
+    onVerifyParentPin: suspend (String) -> Boolean = { true },
     onRequestNotif: () -> Unit,
     onEnableAdmin: () -> Unit,
     onCheckInLocation: () -> Unit,
@@ -547,7 +565,10 @@ private fun ChildStatusTab(
     onUnpair: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var showUnpairDialog by remember { mutableStateOf(false) }
+    var showUnpairPinGate by remember { mutableStateOf(false) }
+    var unpairPinError by remember { mutableStateOf<String?>(null) }
     var showSosConfirm by remember { mutableStateOf(false) }
     var selectedReason by remember { mutableStateOf("Finishing homework") }
     val lockReason = state.effectiveLockReason
@@ -769,6 +790,40 @@ private fun ChildStatusTab(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+
+        if (state.blockedAppLabels.isNotEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = StatusLockedContainer.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, StatusLocked.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth().testTag("child_blocked_apps_card"),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(16.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.Block, contentDescription = null, tint = StatusLocked)
+                            Text(
+                                text = "Apps Blocked by Parent (${state.blockedAppLabels.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusLocked,
+                            )
+                        }
+                        Text(
+                            text = state.blockedAppLabels.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             }
         }
@@ -1014,7 +1069,14 @@ private fun ChildStatusTab(
                         }
                     }
                     Button(
-                        onClick = { showUnpairDialog = true },
+                        onClick = {
+                            if (pinRequired) {
+                                unpairPinError = null
+                                showUnpairPinGate = true
+                            } else {
+                                showUnpairDialog = true
+                            }
+                        },
                         enabled = !state.isBusy,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -1032,7 +1094,7 @@ private fun ChildStatusTab(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(strings.deleteDevice)
+                        Text(if (pinRequired) "${strings.deleteDevice} (Parent PIN)" else strings.deleteDevice)
                     }
                 }
             }
@@ -1088,6 +1150,32 @@ private fun ChildStatusTab(
             },
         )
     }
+
+    if (showUnpairPinGate) {
+        ParentPinDialog(
+            title = strings.parentPinTitle,
+            prompt = strings.enterPinPrompt,
+            confirmLabel = strings.confirm,
+            cancelLabel = strings.cancel,
+            errorText = unpairPinError,
+            onDismiss = {
+                showUnpairPinGate = false
+                unpairPinError = null
+            },
+            onSubmit = { entered ->
+                scope.launch {
+                    val ok = onVerifyParentPin(entered)
+                    if (ok) {
+                        showUnpairPinGate = false
+                        unpairPinError = null
+                        showUnpairDialog = true
+                    } else {
+                        unpairPinError = strings.wrongPinError
+                    }
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1138,7 +1226,9 @@ private fun PermissionCheckRow(
 private fun ChildTransparencyTab(
     childName: String,
     isDeviceOwner: Boolean,
+    onOpenDeveloperAdmin: () -> Unit = {},
 ) {
+    val currentEmail = remember { Firebase.auth.currentUser?.email }
     val previewShield = if (LocalInspectionMode.current) {
         painterResource(R.drawable.img_transparency_shield_1798388554897)
     } else null
@@ -1246,6 +1336,12 @@ private fun ChildTransparencyTab(
                     modifier = Modifier.padding(14.dp),
                 )
             }
+        }
+        item {
+            DeveloperCreditCard(
+                currentEmail = currentEmail,
+                onOpenAdminPanel = onOpenDeveloperAdmin,
+            )
         }
     }
 }

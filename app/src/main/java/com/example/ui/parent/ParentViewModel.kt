@@ -460,6 +460,53 @@ class ParentViewModel(
         }
     }
 
+    fun quickBlockPopularApp(child: ChildDevice, packageName: String, appLabel: String, blocked: Boolean) {
+        val familyId = _uiState.value.family?.id ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, error = null) }
+            repository.quickSetAppBlocked(familyId, child, packageName, appLabel, blocked)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            message = if (blocked) "$appLabel blocked on ${child.childName}'s phone."
+                            else "$appLabel allowed on ${child.childName}'s phone.",
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            error = err.localizedMessage ?: "Could not update $appLabel rule.",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun syncParentPinHashToChildren(pinHash: String?, pinSalt: String?) {
+        val familyId = _uiState.value.family?.id ?: return
+        val targets = _uiState.value.children
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            var syncedCount = 0
+            for (child in targets) {
+                if (repository.syncParentPinHash(familyId, child.childUid, pinHash, pinSalt).isSuccess) {
+                    syncedCount++
+                }
+            }
+            if (syncedCount > 0) {
+                _uiState.update {
+                    it.copy(
+                        message = if (pinHash.isNullOrBlank()) "Removed Parent PIN from $syncedCount child phone(s)."
+                        else "Synced Parent PIN to $syncedCount child phone(s). Child cannot change or delete SafeNest without it.",
+                    )
+                }
+            }
+        }
+    }
+
     fun requestPasswordReset(child: ChildDevice, tempPasscode: String) {
         val familyId = _uiState.value.family?.id ?: return
         viewModelScope.launch {

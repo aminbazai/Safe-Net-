@@ -267,6 +267,23 @@ test("Hidden mode forbidden; parent & child update tiers strictly enforced", asy
     })
   );
 
+  // Parent can sync salted SHA-256 Parent PIN hash & salt to protect Child controls
+  await assertSucceeds(
+    childRefParent.update({
+      parentPinHash: "a3f5c8e1b9d2a3f5c8e1b9d2a3f5c8e1b9d2a3f5c8e1b9d2a3f5c8e1b9d20001",
+      parentPinSalt: "0123456789abcdef0123456789abcdef",
+      updatedAt: nowMinus(150),
+    })
+  );
+
+  // Child cannot overwrite or clear Parent PIN hash
+  await assertFails(
+    childRefChild.update({
+      parentPinHash: "0000000000000000000000000000000000000000000000000000000000000000",
+      updatedAt: nowMinus(100),
+    })
+  );
+
   // Stranger cannot read child device
   await assertFails(
     strangerDb

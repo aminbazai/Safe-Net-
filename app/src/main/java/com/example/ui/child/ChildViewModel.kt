@@ -59,6 +59,7 @@ data class ChildUiState(
     val hasLocationPermission: Boolean = false,
     val hasUsageAccess: Boolean = false,
     val blockedAppsCount: Int = 0,
+    val blockedAppLabels: List<String> = emptyList(),
     val syncedAppsCount: Int = 0,
     val isBusy: Boolean = false,
     val message: String? = null,
@@ -335,6 +336,7 @@ class ChildViewModel(
                             hasConfirmedRemoteDevice = true
                             saveOfflinePolicy(familyId, device)
                             prefs.savePairing(familyId, device.parentUid, device.childName)
+                            prefs.saveSyncedParentPinHash(device.parentPinHash, device.parentPinSalt)
                             val wasReason = lastKnownLockReason
                             val wasManual = lastKnownManualLocked
                             val isInitial = !firstPolicySnapshotSeen
@@ -394,9 +396,9 @@ class ChildViewModel(
                         if (e is CancellationException && e.cause !is FirebaseFirestoreException) throw e
                     }
                     .collect { rules ->
-                        val blocked = rules
-                            .filter { it.blocked || it.isLimitReached }
-                            .map { it.packageName }
+                        val blockedRules = rules.filter { it.blocked || it.isLimitReached }
+                        val blocked = blockedRules.map { it.packageName }
+                        val blockedLabels = blockedRules.map { it.appLabel.ifBlank { it.packageName } }
                         val allowed = rules
                             .filter { !it.blocked && !it.isLimitReached }
                             .map { it.packageName }
@@ -404,6 +406,7 @@ class ChildViewModel(
                         _uiState.update {
                             it.copy(
                                 blockedAppsCount = blocked.size,
+                                blockedAppLabels = blockedLabels,
                                 syncedAppsCount = rules.size,
                             )
                         }
@@ -853,6 +856,7 @@ class ChildViewModel(
                         timeRequests = emptyList(),
                         screenRequests = emptyList(),
                         blockedAppsCount = 0,
+                        blockedAppLabels = emptyList(),
                         syncedAppsCount = 0,
                         message = "Device deleted and unpaired from both phones.",
                     )
@@ -882,6 +886,7 @@ class ChildViewModel(
                             timeRequests = emptyList(),
                             screenRequests = emptyList(),
                             blockedAppsCount = 0,
+                            blockedAppLabels = emptyList(),
                             syncedAppsCount = 0,
                             message = "Device was already removed. Local pairing cleared.",
                         )
